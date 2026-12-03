@@ -12,6 +12,7 @@
 #include <sc_entities.h>
 #include <sc_vehicles.h>
 #include "multiplayer_wire.h"
+#include "sc_bridge/client.h"
 #include "relay_wire.h"
 #include "motion.h"
 #include <array>
@@ -41,6 +42,9 @@ const sc_actors_v1* actors=nullptr;
 const sc_entities_v1* entities=nullptr;
 const sc_vehicles_v1* vehicles=nullptr;
 const sco_plugin_info info={sizeof(sco_plugin_info),SCO_API_MAJOR,SCO_API_MINOR,"multiplayer","1.0.0","scubamount"};
+sc::bridge::Client* bridge=nullptr;   // sc-server rules channel; nullptr when disabled or not joined
+bool bridgeTried=false;
+bool bridgeSaidHello=false;
 namespace rw=sco::relay::wire;
 namespace mpprotocol=sco::relay::wire::protocol;
 // A pose from this plugin must fit the relay's near_up / near.<slot> envelope (relay_wire.h), or nearby-only forwarding would drop it.
@@ -785,8 +789,44 @@ void ClearUnverified() {
     const uint64_t since=protocolWaitSince?protocolWaitSince:Now();
     ClearAdmission();protocolWaitSince=since;
 }
+void BridgeEnsure() {
+    if(bridgeTried) return;
+    bridgeTried=true;
+    char enabled[8]={},host[64]={},pw[129]={};
+    if(!Read("bridge_enabled",enabled,sizeof(enabled)) || enabled[0]!='1') return;
+    std::string why;
+    sc::bridge::Config bcfg;
+    bcfg.enabled=true;
+    if(Read("bridge_host",host,sizeof(host)) && host[0]) bcfg.host=host;
+    bcfg.port=static_cast<uint16_t>(ReadInt("bridge_port",7777,1,65535));
+    if(Read("bridge_password",pw,sizeof(pw))) bcfg.password=pw;
+    auto* c=new sc::bridge::Client(bcfg);
+    if(!c->Start(&why)) { delete c; Log(SCO_LOG_WARN,"sc-server bridge: %s",why.c_str()); return; }
+    bridge=c;
+    Log(SCO_LOG_INFO,"sc-server bridge: %s:%u",bcfg.host.c_str(),unsigned(bcfg.port));
+}
+void BridgeDestroy() {
+    delete bridge;bridge=nullptr;bridgeTried=false;bridgeSaidHello=false;
+}
+void BridgeChat(void*,const std::string& text) {
+    Log(SCO_LOG_INFO,"server: %s",text.c_str());
+}
+void BridgeBag(void*,const std::string& key,const std::string& value) {
+    Log(SCO_LOG_INFO,"bag %s=%s",key.c_str(),value.c_str());
+}
+void BridgeEvent(void*,const std::string& name,const std::string& payload) {
+    Log(SCO_LOG_INFO,"event %s: %s",name.c_str(),payload.c_str());
+}
+void BridgeAck(void*,const std::string& line) {
+    Log(SCO_LOG_INFO,"server: %s",line.c_str());
+}
 void Tick(const char*,const void*,void*) {
     Services();RetryCleanup();
+    if(bridge) {
+        sc::bridge::Client::Handlers h;
+        h.on_chat=&BridgeChat;h.on_bag=&BridgeBag;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
+        bridge->Pump(h);
+    }
     const bool active=Active() && State().state!=SC_PRIVATE_SESSION_IDLE;
     if(!active) { if(wasActive || !peers.empty()) Clear();wasActive=false;UpdatePanel();return; }
     wasActive=true;
@@ -804,6 +844,8 @@ void Tick(const char*,const void*,void*) {
     const uint64_t now=Now();
     if(UnverifiedCount()) { if(!protocolWaitSince) protocolWaitSince=now; } else protocolWaitSince=0;
     if(!lastProtocol || now-lastProtocol>=3000) { SendProtocol();Announce(true);lastProtocol=now; }
+    BridgeEnsure();
+    if(bridge && cfg.name[0] && !bridgeSaidHello) { bridge->Hello(cfg.name); bridgeSaidHello=true; }
     if(!lastSend || now-lastSend>=100) {
         lastSend=now;mpwire::Pose pose{};
         if(Capture(pose) && METHOD(net,send_channel)) {
@@ -830,6 +872,7 @@ void Unload() {
     if(METHOD(widgets,remove_panel)) widgets->remove_panel(self,panelId);
     if(METHOD(net,unregister_channel)) for(unsigned i=0;i<registeredChannels;++i) net->unregister_channel(self,channels[i]);
     if(METHOD(api,unsubscribe)) { api->unsubscribe(self,"tick",Tick);api->unsubscribe(self,SCO_NET_EVENT_STATE,OnState);api->unsubscribe(self,SCO_NET_EVENT_PEER,OnPeer); }
+    BridgeDestroy();
     Wipe(cfg.pass,sizeof(cfg.pass));cleanup.clear();peers.clear();panelLive=wasActive=false;registeredChannels=0;
     api=nullptr;self=nullptr;net=nullptr;broker=nullptr;store=nullptr;widgets=nullptr;spatial=nullptr;poses=nullptr;actors=nullptr;entities=nullptr;vehicles=nullptr;
 }
