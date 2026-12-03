@@ -74,6 +74,32 @@ int main(int argc, char** argv)
         // a truncated entity frame is rejected, not misread
         sc::wire::FrameView short_fv{};
         ok("entity spawn short frame ignored", sc::wire::Decode(f.data(), 20, short_fv) == false);
+
+        // EntityMove: the kind ceiling used to be a literal, so this frame was dropped unseen.
+        std::vector<uint8_t> mv; sc::wire::PutU64(mv, 9);
+        sc::wire::PutF64(mv, 7.5); sc::wire::PutF64(mv, -1.5); sc::wire::PutF64(mv, 0.25);
+        auto mf = sc::wire::Frame(sc::wire::Kind::EntityMove, mv.data(), mv.size());
+        sc::wire::FrameView mfv{};
+        ok("entity move frame decodes", sc::wire::Decode(mf.data(), mf.size(), mfv)
+            && mfv.kind == sc::wire::Kind::EntityMove && mfv.len == 32
+            && sc::wire::GetU64(mfv.payload) == 9);
+    }
+
+    // Scoped bags: "scope:id:key=value" must split into the three fields a client routes on.
+    {
+        auto f = sc::wire::Frame(sc::wire::Kind::StateBag, std::string("3:42:locked=1"));
+        sc::wire::FrameView bfv{};
+        ok("scoped bag decodes", sc::wire::Decode(f.data(), f.size(), bfv)
+            && bfv.kind == sc::wire::Kind::StateBag);
+        const std::string t = sc::wire::Text(bfv);
+        const size_t eq = t.find('=');
+        const std::string left = t.substr(0, eq);
+        const size_t c1 = left.find(':'), c2 = left.find(':', c1 + 1);
+        ok("scoped bag has two colons", c1 != std::string::npos && c2 != std::string::npos);
+        const int scope = std::atoi(left.substr(0, c1).c_str());
+        const uint64_t id = std::strtoull(left.substr(c1 + 1, c2 - c1 - 1).c_str(), nullptr, 10);
+        ok("scoped bag fields", scope == 3 && id == 42 && left.substr(c2 + 1) == "locked"
+            && t.substr(eq + 1) == "1");
     }
     client.Close();
     std::printf(failures == 0 ? "BRIDGE SELFTEST PASS\n" : "%d FAILURES\n", failures);

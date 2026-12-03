@@ -41,6 +41,9 @@ creates actually appear in game.
 `Decode()`'s kind ceiling is `Kind::EntityRemove`, not a literal — a hard-coded 8 silently dropped
 both frames until `bridge_selftest` caught it.
 
+`StateBag` payloads are `scope:id:key=value` (1 global, 2 player, 3 entity), so a client keeps
+three bags the way KCD:MP does; `on_bag_scoped` receives all of it.
+
 `EntityMove` (kind 11) carries `[u64 id][f64 x][f64 y][f64 z]`; `on_entity_move` receives it and the
 plugin applies `set_entity_transform`, retrying while the entity has not streamed in yet. Without
 this, a mode's NPCs appear at their spawn point and never move.

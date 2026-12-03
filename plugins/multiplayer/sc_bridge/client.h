@@ -38,6 +38,11 @@ public:
     struct Handlers {
         void* user = nullptr;
         void (*on_chat)(void*, const std::string& text) = nullptr;
+        // Scoped: scope 1 global, 2 player, 3 entity; id 0 for global. The payload is
+        // "scope:id:key=value", so a client keeps three bags the way KCD:MP does.
+        void (*on_bag_scoped)(void*, int scope, uint64_t id, const std::string& key,
+                              const std::string& value) = nullptr;
+        // Kept for callers that only want the value; receives scope and id via on_bag_scoped.
         void (*on_bag)(void*, const std::string& key, const std::string& value) = nullptr;
         void (*on_event)(void*, const std::string& name, const std::string& payload) = nullptr;
         void (*on_peers)(void*, const std::vector<wire::PeerState>&) = nullptr;

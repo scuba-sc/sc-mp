@@ -17,6 +17,8 @@ enum class Kind : uint8_t {
     EntitySpawn = 9,
     // EntityRemove: [u64 id]
     EntityRemove = 10,
+    // EntityMove: [u64 id][f64 x][f64 y][f64 z] -- a mode entity changed position
+    EntityMove = 11,
 };
 
 inline void PutU16(std::vector<uint8_t>& b, uint16_t v) { b.push_back(uint8_t(v)); b.push_back(uint8_t(v >> 8)); }
@@ -49,7 +51,7 @@ inline bool Decode(const uint8_t* data, size_t n, FrameView& out)
     const auto k = Kind(data[0]);
     // Ceiling is the last kind in the enum, not a literal: a hard-coded 8 here silently dropped
     // every EntitySpawn/EntityRemove frame (found by bridge_selftest, 2026-12-03).
-    if (int(k) < int(Kind::Hello) || int(k) > int(Kind::EntityRemove)) return false;
+    if (int(k) < int(Kind::Hello) || int(k) > int(Kind::EntityMove)) return false;
     out = { k, data + 3, len };
     return true;
 }

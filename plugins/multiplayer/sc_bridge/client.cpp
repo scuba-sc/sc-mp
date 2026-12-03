@@ -124,6 +124,18 @@ int Client::Pump(const Handlers& h)
             case wire::Kind::EntityRemove:
                 if (fv.len >= 8 && h.on_entity_remove) h.on_entity_remove(h.user, wire::GetU64(fv.payload));
                 break;
+            case wire::Kind::EntityMove:
+            {
+                if (fv.len < 32) break;
+                double c[3];
+                for (int k = 0; k < 3; ++k)
+                {
+                    uint64_t u = wire::GetU64(fv.payload + 8 + 8 * k);
+                    std::memcpy(&c[k], &u, 8);
+                }
+                if (h.on_entity_move) h.on_entity_move(h.user, wire::GetU64(fv.payload), c[0], c[1], c[2]);
+                break;
+            }
             default:
                 break;
         }
