@@ -106,6 +106,24 @@ int Client::Pump(const Handlers& h)
             case wire::Kind::PlayerStates:
                 if (h.on_peers) h.on_peers(h.user, wire::DecodeStates(fv));
                 break;
+            case wire::Kind::EntitySpawn:
+            {
+                // [u64 id][f64 x][f64 y][f64 z][class] -- a short frame is ignored, not guessed at
+                if (fv.len < 32) break;
+                const uint64_t id = wire::GetU64(fv.payload);
+                double c[3];
+                for (int k = 0; k < 3; ++k)
+                {
+                    uint64_t u = wire::GetU64(fv.payload + 8 + 8 * k);
+                    std::memcpy(&c[k], &u, 8);
+                }
+                const std::string cls(reinterpret_cast<const char*>(fv.payload + 32), fv.len - 32);
+                if (h.on_entity_spawn) h.on_entity_spawn(h.user, id, cls, c[0], c[1], c[2]);
+                break;
+            }
+            case wire::Kind::EntityRemove:
+                if (fv.len >= 8 && h.on_entity_remove) h.on_entity_remove(h.user, wire::GetU64(fv.payload));
+                break;
             default:
                 break;
         }

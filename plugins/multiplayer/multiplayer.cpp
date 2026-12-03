@@ -13,6 +13,9 @@
 #include <sc_vehicles.h>
 #include "multiplayer_wire.h"
 #include "sc_bridge/client.h"
+#include <sc_spawn.h>
+#include <cstddef>
+#include <unordered_map>
 #include "relay_wire.h"
 #include "motion.h"
 #include <array>
@@ -789,6 +792,10 @@ void ClearUnverified() {
     const uint64_t since=protocolWaitSince?protocolWaitSince:Now();
     ClearAdmission();protocolWaitSince=since;
 }
+// Server-created props: a server id is not a game id, so each spawn is remembered and
+// resolved to the game entity once it streams in (spawn_as returns the id at once).
+const sc_spawn_service_v1* g_spawn=nullptr;
+std::unordered_map<uint64_t,uint64_t> g_props;   // server id -> game entity id
 void BridgeEnsure() {
     if(bridgeTried) return;
     bridgeTried=true;
@@ -803,16 +810,43 @@ void BridgeEnsure() {
     auto* c=new sc::bridge::Client(bcfg);
     if(!c->Start(&why)) { delete c; Log(SCO_LOG_WARN,"sc-server bridge: %s",why.c_str()); return; }
     bridge=c;
-    Log(SCO_LOG_INFO,"sc-server bridge: %s:%u",bcfg.host.c_str(),unsigned(bcfg.port));
+    // spawn.entities 1.2 is what turns a server spawn into a real game entity. Gate on the
+    // spawn_as field so an older 1.0/1.1 table (which cannot name an owner) is not used.
+    if(api && api->size>offsetof(sco_api,query_service)) {
+        const void* t=nullptr;
+        if(api->query_service(SC_SPAWN_SERVICE_NAME,SC_SPAWN_SERVICE_VERSION,&t)==SCO_OK && t) {
+            const auto* sv=static_cast<const sc_spawn_service_v1*>(t);
+            if(sv->size>offsetof(sc_spawn_service_v1,spawn_as)) g_spawn=sv;
+        }
+    }
+    Log(SCO_LOG_INFO,"sc-server bridge: %s:%u%s",bcfg.host.c_str(),unsigned(bcfg.port),
+        g_spawn?"":" (no spawn.entities 1.2: entity frames are received but not placed)");
 }
 void BridgeDestroy() {
     delete bridge;bridge=nullptr;bridgeTried=false;bridgeSaidHello=false;
+    g_props.clear();g_spawn=nullptr;
 }
 void BridgeChat(void*,const std::string& text) {
     Log(SCO_LOG_INFO,"server: %s",text.c_str());
 }
 void BridgeBag(void*,const std::string& key,const std::string& value) {
     Log(SCO_LOG_INFO,"bag %s=%s",key.c_str(),value.c_str());
+}
+void BridgeSpawn(void*,uint64_t sid,const std::string& cls,double x,double y,double z) {
+    static double off[3];
+    off[0]=x;off[1]=y;off[2]=z;
+    uint64_t id=0;
+    const char* err=g_spawn?g_spawn->spawn_as(self,cls.c_str(),off,&id):"spawn.entities unavailable";
+    if(err||!id) { Log(SCO_LOG_WARN,"bridge spawn %s failed: %s",cls.c_str(),err?err:"no id"); return; }
+    g_props[sid]=id;
+    Log(SCO_LOG_INFO,"bridge spawn %s -> game %llu (server %llu)",cls.c_str(),
+        (unsigned long long)id,(unsigned long long)sid);
+}
+void BridgeDespawn(void*,uint64_t sid) {
+    auto it=g_props.find(sid);
+    if(it==g_props.end()) return;
+    if(g_spawn) g_spawn->despawn(it->second);
+    g_props.erase(it);
 }
 void BridgeEvent(void*,const std::string& name,const std::string& payload) {
     Log(SCO_LOG_INFO,"event %s: %s",name.c_str(),payload.c_str());
@@ -825,6 +859,7 @@ void Tick(const char*,const void*,void*) {
     if(bridge) {
         sc::bridge::Client::Handlers h;
         h.on_chat=&BridgeChat;h.on_bag=&BridgeBag;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
+        h.on_entity_spawn=&BridgeSpawn;h.on_entity_remove=&BridgeDespawn;
         bridge->Pump(h);
     }
     const bool active=Active() && State().state!=SC_PRIVATE_SESSION_IDLE;

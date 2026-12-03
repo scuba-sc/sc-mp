@@ -42,6 +42,11 @@ public:
         void (*on_event)(void*, const std::string& name, const std::string& payload) = nullptr;
         void (*on_peers)(void*, const std::vector<wire::PeerState>&) = nullptr;
         void (*on_ack)(void*, const std::string& server_line) = nullptr;
+        // Mode-created entities. Server ids are not game ids: the plugin maps one to the other
+        // once the entity streams in, so a spawn it cannot place yet is retried, not dropped.
+        void (*on_entity_spawn)(void*, uint64_t server_id, const std::string& cls,
+                                double x, double y, double z) = nullptr;
+        void (*on_entity_remove)(void*, uint64_t server_id) = nullptr;
     };
     int Pump(const Handlers& h);
 

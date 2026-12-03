@@ -30,3 +30,13 @@ bridge_selftest.exe 127.0.0.1 7777                          → BRIDGE SELFTEST 
    (ASOP proximity checks); leave it off while the relay carries poses.
 
 No sockets are opened in the plugin beyond this client's one; no threads are added.
+
+## Entity frames (protocol kinds 9 and 10)
+
+`EntitySpawn` carries `[u64 id][f64 x][f64 y][f64 z][class]`; `EntityRemove` carries `[u64 id]`.
+`Client::Handlers` exposes `on_entity_spawn` / `on_entity_remove`. The server id is **not** a game id:
+the plugin calls `spawn_as` (spawn.entities 1.2) and remembers the mapping, so the props a mode
+creates actually appear in game.
+
+`Decode()`'s kind ceiling is `Kind::EntityRemove`, not a literal — a hard-coded 8 silently dropped
+both frames until `bridge_selftest` caught it.

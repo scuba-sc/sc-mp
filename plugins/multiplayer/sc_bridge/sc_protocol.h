@@ -12,11 +12,20 @@ namespace sc::wire {
 enum class Kind : uint8_t {
     Hello = 1, HelloAck = 2, Chat = 3, PlayerState = 4, PlayerStates = 5,
     StateBag = 6, ClientEvent = 7, Wake = 8,
+    // Mode-created entities (sc-server 8a7d690). v1 had no spawn frame at all.
+    // EntitySpawn: [u64 id][f64 x][f64 y][f64 z][class]
+    EntitySpawn = 9,
+    // EntityRemove: [u64 id]
+    EntityRemove = 10,
 };
 
 inline void PutU16(std::vector<uint8_t>& b, uint16_t v) { b.push_back(uint8_t(v)); b.push_back(uint8_t(v >> 8)); }
 inline void PutU32(std::vector<uint8_t>& b, uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i))); }
 inline void PutF64(std::vector<uint8_t>& b, double v) { uint64_t u; std::memcpy(&u, &v, 8); for (int i = 0; i < 8; ++i) b.push_back(uint8_t(u >> (8 * i))); }
+inline void PutU64(std::vector<uint8_t>& b, uint64_t v) { for (int i = 0; i < 8; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+inline uint64_t GetU64(const uint8_t* p) { uint64_t v = 0; for (int i = 0; i < 8; ++i) v |= uint64_t(p[i]) << (8 * i); return v; }
+inline void PutEntitySpawn(std::vector<uint8_t>& b, uint64_t id, double x, double y, double z, const std::string& cls)
+{ PutU64(b, id); PutF64(b, x); PutF64(b, y); PutF64(b, z); b.insert(b.end(), cls.begin(), cls.end()); }
 
 inline std::vector<uint8_t> Frame(Kind k, const uint8_t* payload, size_t n)
 {
@@ -38,7 +47,9 @@ inline bool Decode(const uint8_t* data, size_t n, FrameView& out)
     const uint16_t len = uint16_t(data[1] | (data[2] << 8));
     if (n < size_t(3) + len) return false;
     const auto k = Kind(data[0]);
-    if (int(k) < 1 || int(k) > 8) return false;
+    // Ceiling is the last kind in the enum, not a literal: a hard-coded 8 here silently dropped
+    // every EntitySpawn/EntityRemove frame (found by bridge_selftest, 2026-12-03).
+    if (int(k) < int(Kind::Hello) || int(k) > int(Kind::EntityRemove)) return false;
     out = { k, data + 3, len };
     return true;
 }
