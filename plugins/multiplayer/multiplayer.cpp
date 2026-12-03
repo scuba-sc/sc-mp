@@ -848,8 +848,13 @@ void BridgeDestroy() {
 void BridgeChat(void*,const std::string& text) {
     Log(SCO_LOG_INFO,"server: %s",text.c_str());
 }
-void BridgeBag(void*,const std::string& key,const std::string& value) {
-    Log(SCO_LOG_INFO,"bag %s=%s",key.c_str(),value.c_str());
+// Scoped: 1 global, 2 player, 3 entity. The plugin keeps the tags so a UI can ask for the
+// right bag the way KCD:MP's GetGlobalState / GetPlayerState / GetEntityState do.
+void BridgeBagScoped(void*,int scope,uint64_t id,const std::string& key,const std::string& value) {
+    static const char* kScope[]={"","global","player","entity"};
+    const char* s=(scope>=1&&scope<=3)?kScope[scope]:"?";
+    if(scope==1) Log(SCO_LOG_INFO,"bag %s %s=%s",s,key.c_str(),value.c_str());
+    else Log(SCO_LOG_INFO,"bag %s %llu %s=%s",s,(unsigned long long)id,key.c_str(),value.c_str());
 }
 void BridgeSpawn(void*,uint64_t sid,const std::string& cls,double x,double y,double z) {
     static double off[3];
@@ -899,7 +904,7 @@ void Tick(const char*,const void*,void*) {
     Services();RetryCleanup();
     if(bridge) {
         sc::bridge::Client::Handlers h;
-        h.on_chat=&BridgeChat;h.on_bag=&BridgeBag;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
+        h.on_chat=&BridgeChat;h.on_bag_scoped=&BridgeBagScoped;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
         h.on_entity_spawn=&BridgeSpawn;h.on_entity_remove=&BridgeDespawn;h.on_entity_move=&BridgeMove;
         bridge->Pump(h);
         BridgePoseTick();
