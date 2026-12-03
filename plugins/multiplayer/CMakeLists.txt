@@ -13,7 +13,7 @@ foreach(header sco_api.h sc_private_session.h sc_spatial.h sc_game_spatial.h sco
     message(FATAL_ERROR "Required SDK header missing: ${header}")
   endif()
 endforeach()
-add_library(sc-offline-multiplayer MODULE multiplayer.cpp)
+add_library(sc-offline-multiplayer MODULE multiplayer.cpp sc_bridge/client.cpp)
 target_include_directories(sc-offline-multiplayer PRIVATE "${SCO_SDK_INCLUDE_DIR}")
 target_compile_features(sc-offline-multiplayer PRIVATE cxx_std_20)
 set_target_properties(sc-offline-multiplayer PROPERTIES PREFIX "" OUTPUT_NAME "multiplayer"
@@ -36,6 +36,20 @@ configure_file(plugin.ini "${CMAKE_BINARY_DIR}/plugins/multiplayer/plugin.ini" C
 install(TARGETS sc-offline-multiplayer LIBRARY DESTINATION data/plugins/multiplayer COMPONENT multiplayer
   RUNTIME DESTINATION data/plugins/multiplayer COMPONENT multiplayer)
 install(FILES plugin.ini DESTINATION data/plugins/multiplayer COMPONENT multiplayer)
+
+# Bridge self-test: config parsing + a live protocol round trip. Needs an sc-server to talk to at
+# run time; with none it fails fast, so it is opt-in.
+option(SCO_BRIDGE_SELFTEST "Build the sc-server bridge self-test" OFF)
+if(SCO_BRIDGE_SELFTEST)
+  enable_testing()
+  add_executable(sc-bridge-selftest sc_bridge/bridge_selftest.cpp sc_bridge/client.cpp)
+  target_compile_features(sc-bridge-selftest PRIVATE cxx_std_20)
+  if(WIN32)
+    target_link_libraries(sc-bridge-selftest PRIVATE ws2_32)
+  endif()
+  add_test(NAME sc-bridge-selftest COMMAND sc-bridge-selftest 127.0.0.1 7777)
+  set_tests_properties(sc-bridge-selftest PROPERTIES TIMEOUT 30)
+endif()
 
 option(SCO_WORKFLOW_TESTS "Build narrow synthetic multiplayer module workflow" OFF)
 if(SCO_WORKFLOW_TESTS)
