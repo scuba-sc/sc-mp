@@ -796,6 +796,8 @@ void ClearUnverified() {
 // resolved to the game entity once it streams in (spawn_as returns the id at once).
 const sc_spawn_service_v1* g_spawn=nullptr;
 std::unordered_map<uint64_t,uint64_t> g_props;   // server id -> game entity id
+struct PendingMove { double x,y,z; };
+std::unordered_map<uint64_t,PendingMove> g_pendingMoves;   // moves that arrived before stream-in
 void BridgeEnsure() {
     if(bridgeTried) return;
     bridgeTried=true;
@@ -841,7 +843,7 @@ void BridgePoseTick() {
 }
 void BridgeDestroy() {
     delete bridge;bridge=nullptr;bridgeTried=false;bridgeSaidHello=false;
-    g_props.clear();g_spawn=nullptr;
+    g_props.clear();g_pendingMoves.clear();g_spawn=nullptr;
 }
 void BridgeChat(void*,const std::string& text) {
     Log(SCO_LOG_INFO,"server: %s",text.c_str());
@@ -859,7 +861,27 @@ void BridgeSpawn(void*,uint64_t sid,const std::string& cls,double x,double y,dou
     Log(SCO_LOG_INFO,"bridge spawn %s -> game %llu (server %llu)",cls.c_str(),
         (unsigned long long)id,(unsigned long long)sid);
 }
+// Moving mode entities. set_entity_transform is only valid once an entity has streamed in
+// (it answers 0 before then), so a move that arrives too early is kept and retried.
+void ApplyMove(uint64_t sid,const PendingMove& m) {
+    auto it=g_props.find(sid);
+    if(it==g_props.end()||!g_spawn||!entities||!spatial) return;
+    uint64_t zone=0;
+    if(!entities->alive(it->second)) { g_pendingMoves[sid]=m; return; }   // not streamed in yet
+    if(spatial->zone_of_entity(it->second,&zone)) return;
+    const double rot[4]={0,0,0,1};
+    const double pos[3]={m.x,m.y,m.z};
+    if(!g_spawn->set_entity_transform(self,it->second,zone,pos,rot)) g_pendingMoves[sid]=m;
+    else g_pendingMoves.erase(sid);
+}
+void BridgeMove(void*,uint64_t sid,double x,double y,double z) { ApplyMove(sid,{x,y,z}); }
+void BridgeFlushMoves() {
+    if(g_pendingMoves.empty()) return;
+    std::vector<std::pair<uint64_t,PendingMove>> pending(g_pendingMoves.begin(),g_pendingMoves.end());
+    for(const auto& kv:pending) ApplyMove(kv.first,kv.second);
+}
 void BridgeDespawn(void*,uint64_t sid) {
+    g_pendingMoves.erase(sid);
     auto it=g_props.find(sid);
     if(it==g_props.end()) return;
     // despawn belongs to sc_entities_v1, not sc_spawn_service_v1: an entity this plugin
@@ -878,7 +900,7 @@ void Tick(const char*,const void*,void*) {
     if(bridge) {
         sc::bridge::Client::Handlers h;
         h.on_chat=&BridgeChat;h.on_bag=&BridgeBag;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
-        h.on_entity_spawn=&BridgeSpawn;h.on_entity_remove=&BridgeDespawn;
+        h.on_entity_spawn=&BridgeSpawn;h.on_entity_remove=&BridgeDespawn;h.on_entity_move=&BridgeMove;
         bridge->Pump(h);
         BridgePoseTick();
     }

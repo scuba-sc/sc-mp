@@ -47,6 +47,9 @@ public:
         void (*on_entity_spawn)(void*, uint64_t server_id, const std::string& cls,
                                 double x, double y, double z) = nullptr;
         void (*on_entity_remove)(void*, uint64_t server_id) = nullptr;
+        // A mode entity moved. The plugin applies it with set_entity_transform once the entity
+        // has streamed in, so a moving NPC is visible rather than a statue at its spawn point.
+        void (*on_entity_move)(void*, uint64_t server_id, double x, double y, double z) = nullptr;
     };
     int Pump(const Handlers& h);
 
