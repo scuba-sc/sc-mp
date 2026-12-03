@@ -85,6 +85,21 @@ int main(int argc, char** argv)
             && sc::wire::GetU64(mfv.payload) == 9);
     }
 
+    // Damage: the frame the plugin sends is a CLIENT_EVENT named "damage" whose payload is
+    // "kind:id:amount", which the server splits to raise OnPlayerDamage / OnPlayerDeath.
+    {
+        auto f = sc::wire::Frame(sc::wire::Kind::ClientEvent, std::string("damage\ne:42:12.500"));
+        sc::wire::FrameView dfv{};
+        const bool dec = sc::wire::Decode(f.data(), f.size(), dfv) && dfv.kind == sc::wire::Kind::ClientEvent;
+        const std::string t = dec ? sc::wire::Text(dfv) : "";
+        const size_t nl = t.find('\n');
+        ok("damage is a client event", dec && t.substr(0, nl) == "damage");
+        const std::string body = nl == std::string::npos ? "" : t.substr(nl + 1);
+        const size_t c1 = body.find(':'), c2 = body.find(':', c1 + 1);
+        ok("damage payload splits", c1 == 1 && c2 != std::string::npos
+            && body[0] == 'e' && std::strtoull(body.substr(c1 + 1, c2 - c1 - 1).c_str(), nullptr, 10) == 42);
+    }
+
     // Scoped bags: "scope:id:key=value" must split into the three fields a client routes on.
     {
         auto f = sc::wire::Frame(sc::wire::Kind::StateBag, std::string("3:42:locked=1"));

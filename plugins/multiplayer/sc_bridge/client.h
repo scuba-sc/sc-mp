@@ -63,6 +63,11 @@ public:
     bool Chat(const std::string& text);
     bool SendEvent(const std::string& name, const std::string& payload);
     bool SendPose(double x, double y, double z);
+    // Damage: raises OnPlayerDamage / OnPlayerDeath on the server. victimKind is 'e' (a mode
+    // entity, by server id) or 'p' (a player, by pid); the server's payload is
+    // "victimKind:victimId:amount". Reporting is the client's job because the game's own health
+    // is not exposed through a service -- a plugin that tracks health calls this when it drops.
+    bool Damage(char victimKind, uint64_t victimId, double amount);
 
     const Config& Settings() const { return cfg_; }
 

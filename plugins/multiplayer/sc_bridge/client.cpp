@@ -2,6 +2,7 @@
 // frame hook. See client.h for the contract.
 #include "client.h"
 #include <cstring>
+#include <cstdio>
 
 namespace sc::bridge {
 
@@ -65,6 +66,13 @@ bool Client::Chat(const std::string& text) { return SendBytes(wire::Frame(wire::
 bool Client::SendEvent(const std::string& name, const std::string& payload)
 {
     return SendBytes(wire::Frame(wire::Kind::ClientEvent, name + "\n" + payload));
+}
+
+bool Client::Damage(char victimKind, uint64_t victimId, double amount) {
+    char buf[64];
+    std::snprintf(buf,sizeof(buf),"%c:%llu:%.3f",victimKind,
+        (unsigned long long)victimId,amount);
+    return SendEvent("damage",buf);
 }
 
 bool Client::SendPose(double x, double y, double z) { return SendBytes(wire::PlayerState(x, y, z)); }
