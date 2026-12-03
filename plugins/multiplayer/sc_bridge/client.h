@@ -61,6 +61,9 @@ public:
 private:
     bool SendBytes(const std::vector<uint8_t>& frame);
     Config cfg_;
+  public:
+    const Config& cfg() const { return cfg_; }
+  private:
     sc_bridge_sock sock_ = SC_BRIDGE_INVALID;
     sockaddr_in ep_{};
     bool saidHello_ = false;

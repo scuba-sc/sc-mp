@@ -40,21 +40,24 @@ int main(int argc, char** argv)
     }
     ok("hello ack", acked);
 
+    // Chat round trip. Not "/count": that command only exists in freeroam, so a selftest
+    // pointed at any other mode (patrol, station) would fail for a reason unrelated to the
+    // bridge. Every mode answers an unknown command with something on the chat channel.
     bool chatted = false;
     for (int a = 0; a < 4 && !chatted; ++a)
     {
-        client.Chat("/count");
+        client.Chat("/bridge-selftest-ping");
         for (int i = 0; i < 5 && !chatted; ++i)
         {
             sc::bridge::Client::Handlers h;
             h.user = &chatted;
             h.on_chat = [](void* u, const std::string& text)
-            { if (text.rfind("entities=", 0) == 0) *(bool*)u = true; };
+            { if (!text.empty()) *(bool*)u = true; };
             client.Pump(h);
             if (!chatted) std::this_thread::sleep_for(std::chrono::milliseconds(120));
         }
     }
-    ok("chat /count", chatted);
+    ok("chat round trip", chatted);
 
     // Entity frames: the golden EntitySpawn from the server must decode to the same values.
     {

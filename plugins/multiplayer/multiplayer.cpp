@@ -822,6 +822,23 @@ void BridgeEnsure() {
     Log(SCO_LOG_INFO,"sc-server bridge: %s:%u%s",bcfg.host.c_str(),unsigned(bcfg.port),
         g_spawn?"":" (no spawn.entities 1.2: entity frames are received but not placed)");
 }
+// Pose reporting: sc_spatial->player_pose is the authoritative position in the player's zone.
+// Sent on its own schedule (bridge.pose_hz) so a slow server tick cannot starve it, and skipped
+// when nothing moved so an idle player costs no packets.
+uint64_t g_poseLastUs=0; double g_poseX=0,g_poseY=0,g_poseZ=0;
+void BridgePoseTick() {
+    if(!bridge||!spatial) return;
+    const uint64_t now=Now();                     // milliseconds (multiplayer.cpp's Now)
+    const double hz=bridge->cfg().pose_hz>0?bridge->cfg().pose_hz:10.0;
+    const uint64_t periodMs=uint64_t(1000.0/hz);
+    if(g_poseLastUs && now-g_poseLastUs<periodMs) return;
+    double pos[3]={},rot[4]={}; uint64_t zone=0;
+    if(spatial->player_pose(pos,rot,&zone)!=0) return;
+    // an idle player still reports every 5 periods so joiners learn where they are
+    if(now-g_poseLastUs<periodMs*5 && pos[0]==g_poseX && pos[1]==g_poseY && pos[2]==g_poseZ) return;
+    g_poseLastUs=now; g_poseX=pos[0]; g_poseY=pos[1]; g_poseZ=pos[2];
+    bridge->SendPose(pos[0],pos[1],pos[2]);
+}
 void BridgeDestroy() {
     delete bridge;bridge=nullptr;bridgeTried=false;bridgeSaidHello=false;
     g_props.clear();g_spawn=nullptr;
@@ -845,7 +862,9 @@ void BridgeSpawn(void*,uint64_t sid,const std::string& cls,double x,double y,dou
 void BridgeDespawn(void*,uint64_t sid) {
     auto it=g_props.find(sid);
     if(it==g_props.end()) return;
-    if(g_spawn) g_spawn->despawn(it->second);
+    // despawn belongs to sc_entities_v1, not sc_spawn_service_v1: an entity this plugin
+    // spawned through spawn_as is removed with entities->despawn(self, id).
+    if(entities) entities->despawn(self,it->second);
     g_props.erase(it);
 }
 void BridgeEvent(void*,const std::string& name,const std::string& payload) {
@@ -861,6 +880,7 @@ void Tick(const char*,const void*,void*) {
         h.on_chat=&BridgeChat;h.on_bag=&BridgeBag;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
         h.on_entity_spawn=&BridgeSpawn;h.on_entity_remove=&BridgeDespawn;
         bridge->Pump(h);
+        BridgePoseTick();
     }
     const bool active=Active() && State().state!=SC_PRIVATE_SESSION_IDLE;
     if(!active) { if(wasActive || !peers.empty()) Clear();wasActive=false;UpdatePanel();return; }
