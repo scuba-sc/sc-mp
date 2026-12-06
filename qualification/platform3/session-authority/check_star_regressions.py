@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Replay the pinned STAR protocol-v1 oracles with local Windows build outputs."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import re
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+
+HERE = Path(__file__).resolve().parent
+MP = HERE.parents[2]
+VECTORS = HERE / "star-regression" / "vectors.json"
+READY = re.compile(r"^(?:\[\d{2}:\d{2}:\d{2}\] )?listening on UDP 127\.0\.0\.1:(\d+),.*\bmode freeroam\b",
+                   re.IGNORECASE)
+
+
+class Failure(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Failure(message)
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def run(argv, record, *, cwd, timeout, env=None):
+    argv = [str(arg) for arg in argv]
+    record["command"] = argv
+    result = subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    record.update(process_exit=result.returncode, output=result.stdout)
+    return result
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.STDOUT,
+                                   encoding="utf-8", timeout=15).strip()
+
+
+def read_inputs(manifest, vectors, receipt):
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    file_roles = ("cs_host", "rust_host", "bridge", "module", "ipc_live_probe", "module_workflow", "ctest")
+    dir_roles = ("cs_source", "rust_source", "module_build")
+    require(isinstance(data, dict) and set(data) == set(file_roles + dir_roles),
+            f"input manifest must name {', '.join(file_roles + dir_roles)}")
+    require(all(isinstance(value, str) and value for value in data.values()), "each input must be a path")
+    paths = {name: (manifest.parent / value).resolve() for name, value in data.items()}
+    missing = []
+    for role in file_roles:
+        path = paths[role]
+        if not path.is_file():
+            missing.append(f"{role}: {path}")
+        else:
+            receipt["inputs"][role] = {"path": str(path), "sha256": sha256(path)}
+    missing.extend(f"{role}: {paths[role]}" for role in dir_roles if not paths[role].is_dir())
+    require(not missing, "missing input(s): " + "; ".join(missing))
+    require(len(set(paths[role] for role in file_roles)) == len(file_roles),
+            "each executable or module role needs a distinct path")
+
+    revisions = vectors["revisions"]
+    for role, source in (("cs", paths["cs_source"]), ("rust", paths["rust_source"]),
+                         ("core", MP / "external/sco-core"), ("mp", MP)):
+        head = git(source, "rev-parse", "HEAD")
+        revision = revisions[role]
+        scope = vectors["mp_source_inputs"] if role == "mp" else ["."]
+        changed = git(source, "diff", "--name-only", revision, "--", *scope)
+        require(not changed, f"{role} files differ from reviewed {revision}: {changed}")
+        if role == "mp":
+            git(source, "merge-base", "--is-ancestor", revision, head)
+            git(source, "merge-base", "--is-ancestor", revisions["mp_reviewed_baseline"], revision)
+        else:
+            require(head == revision, f"{role} source is {head}, expected {revision}")
+        receipt["sources"][role] = {"head": head, "reviewed_revision": revision}
+
+    workflow_build = paths["module_build"]
+    cache = workflow_build / "CMakeCache.txt"
+    values = dict(line.split("=", 1) for line in cache.read_text(encoding="utf-8").splitlines()
+                  if line.startswith(("CMAKE_HOME_DIRECTORY:INTERNAL=", "SCO_CORE_DIR:PATH=")))
+    require(MP.samefile(values["CMAKE_HOME_DIRECTORY:INTERNAL"]), "module build belongs to a different source tree")
+    override = values["SCO_CORE_DIR:PATH"]
+    require(not override or (MP / "external/sco-core").samefile(override), "module build used a different Core checkout")
+    version = (MP / "external/sco-core/sdk/DEVELOPMENT_VERSION").read_text(encoding="ascii").strip()
+    kit = workflow_build / "_sdk" / revisions["core"] / f"sco-sdk-{version}"
+    paths["cross_host"] = paths["cs_source"] / "tests/check_bridge_hosts.py"
+    cs_host = paths["cs_host"]
+    supporting = {
+        "inputs_manifest": manifest,
+        "checker": Path(__file__).resolve(),
+        "vectors": VECTORS,
+        "sdk_inventory": kit / "SHA256SUMS",
+        "sdk_compatibility": kit / "COMPATIBILITY.json",
+        "cmake_cache": cache,
+        "cross_host_runner": paths["cross_host"],
+        "bridge_lua_fixture": paths["cs_source"] / "tests/rules_flow.lua",
+        "asop_lua": paths["cs_source"] / "modes/asop.lua",
+        "pose_smoke_lua": paths["cs_source"] / "modes/posedsmoke.lua",
+        "cs_managed_host": cs_host.with_suffix(".dll"),
+        "cs_dependencies": cs_host.with_suffix(".deps.json"),
+        "cs_runtime_config": cs_host.with_suffix(".runtimeconfig.json"),
+        "cs_moonsharp": cs_host.with_name("MoonSharp.Interpreter.dll"),
+    }
+    for role, path in supporting.items():
+        receipt["inputs"][role] = {"path": str(path), "sha256": sha256(path)}
+    receipt["sdk"] = {"profile": "legacy", "version": version}
+    return paths
+
+
+def cross_host(paths, vectors, record, scratch):
+    result = run([sys.executable, "-I", "-B", paths["cross_host"], "--cs-host", paths["cs_host"],
+                  "--rust-host", paths["rust_host"], "--bridge", paths["bridge"]], record, cwd=scratch,
+                 timeout=75, env={**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(scratch))})
+    require(result.returncode == 0, f"cross-host runner exited {result.returncode}")
+    lines = result.stdout.splitlines()
+    headers = [i for i, line in enumerate(lines) if line.startswith("-- ") and line.endswith(": C++ consumer --")]
+    roles = ("cs_host", "rust_host")
+    require(len(headers) == len(roles), "cross-host runner did not exercise both named lanes")
+    record["hosts"] = {}
+    for role, start, end in zip(roles, headers, [headers[1], len(lines)]):
+        name = paths[role].name
+        require(lines[start] == f"-- {name}: C++ consumer --", f"unexpected cross-host lane: {lines[start]}")
+        observed = set(lines[start + 1:end])
+        cases = record["hosts"][role] = {}
+        for case, marker in vectors["cross_host"].items():
+            expected = marker.format(host=name)
+            cases[case] = {"expected": expected, "observed": expected if expected in observed else None}
+        require(all(case["observed"] is not None for case in cases.values()),
+                f"{role}: missing required cross-host diagnostics")
+
+
+def live_probe(paths, vectors, record, scratch, role):
+    config = scratch / "server.toml"
+    config.write_text('[server]\nbind = "127.0.0.1"\nport = 0\nmax_players = 3\n'
+                      '[gamemode]\nscript = "freeroam"\n[master]\nurl = ""\n', encoding="utf-8")
+    record["config_sha256"] = sha256(config)
+    argv = [str(paths[role]), str(config)]
+    record["host_command"] = argv
+    ready = Queue()
+    output = []
+    with subprocess.Popen(argv, cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, encoding="utf-8", errors="replace") as host:
+        record["host_pid"] = host.pid
+
+        def watch():
+            for line in host.stdout:
+                output.append(line)
+                if match := READY.match(line):
+                    ready.put((int(match[1]), line.rstrip()))
+            ready.put(None)
+
+        reader = Thread(target=watch)
+        reader.start()
+        try:
+            try:
+                bind = ready.get(timeout=8)
+            except Empty as exc:
+                raise Failure("owned host did not report loopback UDP readiness") from exc
+            require(bind and 0 < bind[0] <= 65535 and host.poll() is None,
+                    "owned host did not bind a live loopback freeroam endpoint")
+            port, record["host_bind"] = bind
+            probe = run([paths["ipc_live_probe"], paths["module"], port], record, cwd=scratch, timeout=12)
+            marker = vectors["ipc"]["admitted"]
+            record["confirmation"] = marker if marker in probe.stdout.splitlines() else None
+            require(probe.returncode == 0 and record["confirmation"] and host.poll() is None,
+                    "live host did not produce rules IPC admission")
+        finally:
+            if host.poll() is None:
+                host.terminate()
+            try:
+                host.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                host.kill()
+                host.wait()
+            reader.join()
+            record["host_output"] = "".join(output)
+
+
+def no_ack(paths, vectors, record, scratch):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as endpoint:
+        endpoint.bind(("127.0.0.1", 0))
+        record["endpoint"] = list(endpoint.getsockname())
+        probe = run([paths["ipc_live_probe"], paths["module"], record["endpoint"][1]], record,
+                    cwd=scratch, timeout=12)
+        endpoint.setblocking(False)
+        try:
+            frame = endpoint.recv(2048)
+        except BlockingIOError as exc:
+            raise Failure("silent endpoint received no HELLO frame") from exc
+    ipc = vectors["ipc"]
+    record["received_hello"] = (len(frame) >= 3 and frame[0] == ipc["hello_kind"]
+                                and int.from_bytes(frame[1:3], "little") == len(frame) - 3)
+    lines = probe.stdout.splitlines()
+    record["confirmation"] = ipc["admitted"] if ipc["admitted"] in lines else None
+    require(record["received_hello"] and probe.returncode == ipc["no_ack_exit"]
+            and ipc["no_ack"] in lines and record["confirmation"] is None,
+            "silent endpoint did not demonstrate the expected admission timeout")
+
+
+def module_workflow(paths, vectors, record, scratch):
+    spec = vectors["module_workflow"]
+    argv = [paths["ctest"], "--test-dir", paths["module_build"], "-C", "Release",
+            "-R", f'^{spec["test"]}$', "--no-tests=error"]
+    discovery = record["discovery"] = {}
+    result = run([*argv, "--show-only=json-v1"], discovery, cwd=scratch, timeout=12)
+    require(result.returncode == 0, "workflow discovery failed")
+    tests = json.loads(result.stdout)["tests"]
+    require(len(tests) == 1 and tests[0]["name"] == spec["test"], "workflow discovery must select exactly one test")
+    command = tests[0].get("command", [])
+    expected = (paths["module_workflow"], paths["module"])
+    require(len(command) == len(expected) and all(path.samefile(arg) for path, arg in zip(expected, command)),
+            "CTest does not load the specified workflow executable and multiplayer module")
+    result = run([*argv, "-V"], record, cwd=scratch, timeout=70)
+    lines = result.stdout.splitlines()
+    summary = next((line for line in lines if re.fullmatch(spec["summary"], line)), None)
+    require(result.returncode == 0 and summary, "loaded-module workflow did not report passed assertions")
+    record["cases"] = spec["cases"]
+    record["assertion_summary"] = summary
+
+
+def stage(receipt, name, task, *args, **kwargs):
+    record = receipt["steps"][name] = {}
+    try:
+        result = task(*args, record=record, **kwargs)
+    except (Failure, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        record.update(exit=1, error=str(exc))
+        if isinstance(exc, subprocess.CalledProcessError) and exc.output:
+            record["output"] = exc.output
+        print(f"{name}: {exc}", file=sys.stderr)
+        return None
+    record["exit"] = 0
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inputs", required=True, type=Path, help="JSON input manifest")
+    parser.add_argument("--receipt", type=Path, help="write JSON receipt to this path instead of stdout")
+    args = parser.parse_args()
+    receipt = {"schema_version": 1, "scope": "STAR protocol v1; synthetic SDK services; not run in game",
+               "sources": {}, "inputs": {}, "steps": {}}
+    vectors = json.loads(VECTORS.read_text(encoding="utf-8"))
+    paths = stage(receipt, "inputs", lambda record: read_inputs(args.inputs.resolve(), vectors, receipt))
+    if paths is not None:
+        with TemporaryDirectory(prefix="star-regression-") as root:
+            lanes = [("cross-host", cross_host, {}), ("ipc-cs", live_probe, {"role": "cs_host"}),
+                     ("ipc-rust", live_probe, {"role": "rust_host"}), ("ipc-no-ack", no_ack, {}),
+                     ("module-workflow", module_workflow, {})]
+            for name, task, extra in lanes:
+                scratch = Path(root) / name
+                scratch.mkdir()
+                stage(receipt, name, task, paths, vectors, scratch=scratch, **extra)
+    receipt["passed"] = paths is not None and all(step["exit"] == 0 for step in receipt["steps"].values())
+    text = json.dumps(receipt, indent=2) + "\n"
+    if args.receipt:
+        args.receipt.write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return 0 if receipt["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
