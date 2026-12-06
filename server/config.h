@@ -19,6 +19,7 @@
 #include "log.h"
 #include "net_boundary.h"
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -78,7 +79,7 @@ std::vector<std::string> SettingNames();
 bool ParseConfig(std::string_view text, Settings* out, std::string* why);
 
 // Reads a config file from disk (at most 64 KiB), then ParseConfig. The message starts with the path.
-bool LoadConfig(const std::string& path, Settings* out, std::string* why);
+bool LoadConfig(const std::filesystem::path& path, Settings* out, std::string* why);
 
 // Checks the whole of a Settings the way ParseConfig does at its end: the two required settings
 // are there and usable and the settings agree with each other. RelaySession::Start runs it too,

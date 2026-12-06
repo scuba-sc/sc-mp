@@ -42,6 +42,9 @@ sco_relay_target_setup(sco_relay_server)
 
 add_executable(sco-relay main.cpp)
 target_link_libraries(sco-relay PRIVATE sco_relay_server)
+if(MINGW)
+  target_link_options(sco-relay PRIVATE -municode)
+endif()
 sco_relay_target_setup(sco-relay)
 
 if(SC_MP_BUILD_TESTS)
