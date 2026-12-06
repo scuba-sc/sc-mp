@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import runpy
 import signal
 import socket
 import subprocess
@@ -126,7 +127,7 @@ def git(repo, *args):
                                    encoding="utf-8", timeout=15).strip()
 
 
-def verify_sdk_build(paths, inputs):
+def verify_sdk_build(paths, inputs, source):
     target_roles = {
         "sc-offline-multiplayer": "module",
         "sc-bridge-selftest": "bridge",
@@ -137,9 +138,10 @@ def verify_sdk_build(paths, inputs):
     for target, role in target_roles.items():
         stamp = paths["module_build"] / f"star-regression-Release-{target}.txt"
         lines = stamp.read_text(encoding="utf-8").splitlines()
-        require(len(lines) == 5 and paths[role].samefile(lines[0]), f"{target}: build stamp names a different artifact")
+        require(len(lines) == 6 and paths[role].samefile(lines[0]), f"{target}: build stamp names a different artifact")
         require(lines[1] == inputs[role]["sha256"], f"{target}: artifact differs from its post-build stamp")
-        require(tuple(lines[2:]) == metadata, f"{target}: SDK inventory, compatibility, or CMake cache differs from its post-build stamp")
+        require(tuple(lines[2:5]) == metadata, f"{target}: SDK inventory, compatibility, or CMake cache differs from its post-build stamp")
+        require(json.loads(lines[5]) == source, f"{target}: sc-mp source HEAD or tree differs from its post-build stamp")
         inputs[f"build_stamp_{role}"] = {"path": str(stamp), "sha256": sha256(stamp)}
 
 
@@ -164,9 +166,12 @@ def read_inputs(manifest, receipt):
     require(len(set(paths[role] for role in file_roles)) == len(file_roles),
             "each executable or module role needs a distinct path")
 
-    for role, source in (("cs", paths["cs_source"]), ("rust", paths["rust_source"]), ("mp", MP)):
+    for role, source in (("cs", paths["cs_source"]), ("rust", paths["rust_source"])):
         receipt["sources"][role] = {"path": str(source), "head": git(source, "rev-parse", "HEAD")}
-    receipt["sources"]["mp"]["core_gitlink"] = git(MP, "rev-parse", "HEAD:external/sco-core")
+    identity_tool = VECTORS.with_name("source_identity.py")
+    mp_source = runpy.run_path(str(identity_tool))["source_identity"](MP)
+    receipt["sources"]["mp"] = {"path": str(MP), **mp_source,
+                                "core_gitlink": git(MP, "rev-parse", "HEAD:external/sco-core")}
 
     compatibility = paths["sdk_inventory"].with_name("COMPATIBILITY.json")
     paths["cross_host"] = paths["cs_source"] / "tests/check_bridge_hosts.py"
@@ -175,6 +180,7 @@ def read_inputs(manifest, receipt):
         "inputs_manifest": manifest,
         "checker": Path(__file__).resolve(),
         "vectors": VECTORS,
+        "source_identity_tool": identity_tool,
         "sdk_compatibility": compatibility,
         "cmake_cache": paths["module_build"] / "CMakeCache.txt",
         "cross_host_runner": paths["cross_host"],
@@ -188,7 +194,7 @@ def read_inputs(manifest, receipt):
     }
     for role, path in supporting.items():
         receipt["inputs"][role] = {"path": str(path), "sha256": sha256(path)}
-    verify_sdk_build(paths, receipt["inputs"])
+    verify_sdk_build(paths, receipt["inputs"], mp_source)
     receipt["sdk"] = json.loads(compatibility.read_text(encoding="utf-8"))
     return paths
 

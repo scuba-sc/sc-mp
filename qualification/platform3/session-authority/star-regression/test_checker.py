@@ -26,19 +26,28 @@ class CheckerTests(unittest.TestCase):
             checker.workflow_cases(lines, spec, record)
         self.assertFalse(record["cases"][omitted])
 
-    def test_stale_sdk_inventory_does_not_match_a_fresh_artifact(self):
+    def test_build_stamp_rejects_stale_inventory_or_source(self):
         with TemporaryDirectory() as scratch:
             build = Path(scratch)
             module = build / "multiplayer.dll"
             module.write_bytes(b"fresh artifact")
             artifact_hash = checker.sha256(module)
+            source = {"head": "built", "dirty": True, "tree_sha256": "built tree"}
             stamp = build / "star-regression-Release-sc-offline-multiplayer.txt"
-            stamp.write_text(f"{module}\n{artifact_hash}\nnew inventory\ncompatibility\ncache\n", encoding="utf-8")
-            digests = {"module": artifact_hash, "sdk_inventory": "old inventory",
+            lines = [str(module), artifact_hash, "new inventory", "compatibility", "cache", json.dumps(source)]
+            stamp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            paths = {"module_build": build, "module": module}
+            digests = {"module": artifact_hash, "sdk_inventory": "new inventory",
                        "sdk_compatibility": "compatibility", "cmake_cache": "cache"}
-            with self.assertRaisesRegex(checker.Failure, "SDK inventory"):
-                checker.verify_sdk_build({"module_build": build, "module": module},
-                                         {name: {"sha256": digest} for name, digest in digests.items()})
+            for artifact, checkout, error in (
+                (digests | {"sdk_inventory": "old inventory"}, source, "SDK inventory"),
+                (digests, source | {"head": "switched"}, "source HEAD or tree"),
+                (digests, source | {"tree_sha256": "other dirty tree"}, "source HEAD or tree"),
+            ):
+                with self.subTest(error=error, checkout=checkout):
+                    with self.assertRaisesRegex(checker.Failure, error):
+                        checker.verify_sdk_build(paths, {name: {"sha256": digest} for name, digest in artifact.items()},
+                                                 checkout)
 
     def test_timeout_releases_the_child_hosts_udp_bind(self):
         with TemporaryDirectory() as scratch:

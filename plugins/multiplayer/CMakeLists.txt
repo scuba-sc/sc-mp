@@ -89,14 +89,20 @@ if(SCO_WORKFLOW_TESTS)
   set_tests_properties(multiplayer-module-workflow PROPERTIES TIMEOUT 60)
 
   if(SCO_BRIDGE_SELFTEST)
-    set(_star_stamp_script "${CMAKE_CURRENT_SOURCE_DIR}/../../qualification/platform3/session-authority/star-regression/record_sdk_build.cmake")
+    get_filename_component(_star_source_dir "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+    set(_star_regression_dir "${_star_source_dir}/qualification/platform3/session-authority/star-regression")
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" -B "${_star_regression_dir}/source_identity.py" "${_star_source_dir}"
+      OUTPUT_VARIABLE _star_source_identity OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     foreach(_star_target sc-offline-multiplayer sc-bridge-selftest ipc-live-probe multiplayer-module-test)
       set(_star_stamp "${CMAKE_BINARY_DIR}/star-regression-$<CONFIG>-${_star_target}.txt")
       add_custom_command(TARGET ${_star_target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}"
           "-Dartifact=$<TARGET_FILE:${_star_target}>" "-Dkit=${SCO_SDK_ROOT}"
           "-Dcache=${CMAKE_BINARY_DIR}/CMakeCache.txt" "-Dstamp=${_star_stamp}"
-          -P "${_star_stamp_script}"
+          "-Dpython=${Python3_EXECUTABLE}" "-Dsource_dir=${_star_source_dir}"
+          "-Dconfigured_source=${_star_source_identity}"
+          -P "${_star_regression_dir}/record_sdk_build.cmake"
         BYPRODUCTS "${_star_stamp}"
         VERBATIM)
     endforeach()
