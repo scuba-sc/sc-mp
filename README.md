@@ -104,6 +104,13 @@ a player on a plugin build without it never sees it. It adds one channel, `multi
 generation 2 unchanged, so the relay is the same program. **Not run in game**: only synthetic tests have run, and
 how it looks in game is left to testers. Rules and limits: [plugins/multiplayer/README.md](plugins/multiplayer/README.md#text-chat).
 
+## Local rules host (development)
+
+The rules adapter connects to a separate same-PC rules host from the Multiplayer panel.
+It does not change co-presence or turn ordinary player chat into mode input.
+See the [local controls and test gates](plugins/multiplayer/sc_bridge/README.md).
+No rules placement, movement or cleanup has been verified in game.
+
 ## Licence
 
 GPL-3.0-only ([LICENSE](LICENSE)). Where it came from: [PROVENANCE.md](PROVENANCE.md). How to contribute, and

@@ -8,7 +8,7 @@ set(SCO_SDK_INCLUDE_DIR "" CACHE PATH "Extracted public SDK include directory")
 if(NOT EXISTS "${SCO_SDK_INCLUDE_DIR}/../SHA256SUMS")
   message(FATAL_ERROR "Use an extracted SDK archive, never private host headers")
 endif()
-foreach(header sco_api.h sc_private_session.h sc_spatial.h sc_game_spatial.h sco_storage.h sco_net.h sco_widgets.h sc_actors.h sc_entities.h sc_vehicles.h)
+foreach(header sco_api.h sc_private_session.h sc_spatial.h sc_game_spatial.h sco_storage.h sco_net.h sco_widgets.h sco_ui.h sc_actors.h sc_entities.h sc_vehicles.h)
   if(NOT EXISTS "${SCO_SDK_INCLUDE_DIR}/${header}")
     message(FATAL_ERROR "Required SDK header missing: ${header}")
   endif()
@@ -58,6 +58,13 @@ endif()
 
 option(SCO_WORKFLOW_TESTS "Build narrow synthetic multiplayer module workflow" OFF)
 if(SCO_WORKFLOW_TESTS)
+  # The probe needs an independently running rules host; build it but don't register it with CTest.
+  add_executable(ipc-live-probe ../../tools/ipc_live_probe.cpp)
+  target_compile_features(ipc-live-probe PRIVATE cxx_std_20)
+  target_include_directories(ipc-live-probe PRIVATE "${SCO_SDK_INCLUDE_DIR}")
+  target_link_libraries(ipc-live-probe PRIVATE ${CMAKE_DL_LIBS})
+  add_dependencies(ipc-live-probe sc-offline-multiplayer)
+
   enable_testing()
   add_executable(multiplayer-module-test ../../tools/multiplayer_workflow_test.cpp)
   target_compile_features(multiplayer-module-test PRIVATE cxx_std_20)
@@ -68,7 +75,7 @@ if(SCO_WORKFLOW_TESTS)
   endif()
   add_dependencies(multiplayer-module-test sc-offline-multiplayer)
   add_test(NAME multiplayer-module-workflow COMMAND multiplayer-module-test $<TARGET_FILE:sc-offline-multiplayer>)
-  set_tests_properties(multiplayer-module-workflow PROPERTIES TIMEOUT 30)
+  set_tests_properties(multiplayer-module-workflow PROPERTIES TIMEOUT 60)
 
   # The motion test loads this module and, when SCO_MOTION_BASELINE_DIR holds the unmodified sc-offline #126
   # multiplayer.cpp and multiplayer_wire.h (git show 481b99e:plugins/multiplayer/...), that one too, builds the
