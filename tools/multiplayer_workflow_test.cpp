@@ -1,34 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Actual independently loaded module and synthetic public services. Only the rules bridge test
-// uses a real loopback socket; no game, private host API or authentic EAC/admission evidence.
+// Actual independently loaded module, synthetic public services and a same-PC
+// UDP rules fixture. No game, private host API or authentic admission evidence.
 #include <sco_api.h>
 #include <sco_net.h>
 #include <sco_storage.h>
 #include <sco_widgets.h>
+#include <sco_ui.h>
 #include <sc_private_session.h>
 #include <sc_spatial.h>
 #include <sc_game_spatial.h>
 #include <sc_entities.h>
 #include <sc_actors.h>
-#include <sc_spawn.h>
 #include "../plugins/multiplayer/multiplayer_wire.h"
 #include "../plugins/multiplayer/relay_wire.h"
+#include "../plugins/multiplayer/sc_bridge/sc_protocol.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <initializer_list>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <map>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
-#include "../plugins/multiplayer/sc_bridge/client.h"
 #if defined(_WIN32)
+#define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 namespace {
 unsigned passed=0,failed=0;
@@ -41,6 +50,7 @@ std::map<std::string,std::string> db,prior;
 std::string failGetKey;
 unsigned hostCalls=0,joinCalls=0,leaveCalls=0,spawnCalls=0,removeCalls=0,transformCalls=0,sendCalls=0;
 bool brokerPresent=true,networkActive=false,admitted=true,inTx=false,widgetsPresent=true,storagePresent=true,failPut=false;
+bool refuseLeave=false;
 uint32_t widgetVersion=0,storageVersion=0;
 uint32_t state=0,memberTotal=2,getPeersCalls=0;
 unsigned panelUpdates=0;
@@ -50,6 +60,7 @@ std::string passInPanel,addressInPanel;
 int profileIndex=-1;
 namespace rw=sco::relay::wire;
 namespace mpprotocol=sco::relay::wire::protocol;
+namespace rulesWire=sc::wire;
 uint64_t selfId=1;                               // this player's peer id in the synthetic session
 std::vector<uint64_t> members={1,2};             // the session's peers, self among them
 bool serverIsRelay=false;                        // peer 1 is a relay server (its name says so)
@@ -62,6 +73,9 @@ bool refuseProtocol=false;
 std::vector<std::string> chatRows;               // the panel's chat history (node 20)
 std::string chatDraft,chatNotice;                // the message box (node 21) and the not-encrypted notice (node 23)
 bool chatSendDisabled=false;                     // Send (node 22) is greyed out
+std::map<std::string,uint32_t> rulesNodeIds,rulesNodeFlags;
+std::string rulesPortDraft,rulesCommandDraft,rulesStatus,rulesResult,rulesShortcut;
+std::vector<std::string> rulesResponses;
 bool partialChatSend=false;
 sco_result partialChatResult=SCO_FAILED;
 bool quotaChatRefusal=false;
@@ -83,7 +97,8 @@ sco_result Unsubscribe(sco_plugin*,const char* event,sco_event_fn) { events.eras
 sco_result SetPanel(sco_plugin* s,const char* id,const char*,const sco_widget_node* nodes,uint32_t n,uint32_t stride,sco_widget_event_fn cb,void*) {
     if(s!=owner || std::strcmp(id,"multiplayer.session") || stride!=sizeof(sco_widget_node_1_2)) return SCO_BAD_ARG;
     ++panelUpdates;
-    panelCallback=cb;hostSeen=joinSeen=maskSeen=rememberSeen=false;CHECK(n==23); // nodes 1-19 as before, then the chat's 20-23
+    panelCallback=cb;hostSeen=joinSeen=maskSeen=rememberSeen=false;
+    rulesNodeIds.clear();rulesNodeFlags.clear();
     for(uint32_t i=0;i<n;++i) {
         const auto* ext=reinterpret_cast<const sco_widget_node_1_2*>(reinterpret_cast<const char*>(nodes)+i*stride);
         CHECK(ext->base.base.size==sizeof(*ext) && ext->tag && *ext->tag);
@@ -105,6 +120,23 @@ sco_result SetPanel(sco_plugin* s,const char* id,const char*,const sco_widget_no
         if(node->id==21) { chatDraft=node->text?node->text:"";CHECK(node->kind==SCO_WIDGET_TEXT_INPUT && node->label && *node->label); }
         if(node->id==22) { chatSendDisabled=(node->flags&SCO_WIDGET_DISABLED)!=0;CHECK(node->kind==SCO_WIDGET_BUTTON && node->label && *node->label); }
         if(node->id==23) chatNotice=node->label?node->label:"";
+        const std::string_view tag=ext->tag?ext->tag:"";
+        if(tag.starts_with("rules-")) {
+            rulesNodeIds[ext->tag]=node->id;rulesNodeFlags[ext->tag]=node->flags;
+            if(tag=="rules-port" || tag=="rules-command") {
+                CHECK(node->kind==SCO_WIDGET_TEXT_INPUT && node->label && *node->label);
+                (tag=="rules-port"?rulesPortDraft:rulesCommandDraft)=node->text?node->text:"";
+            } else if(tag=="rules-connect" || tag=="rules-disconnect" || tag=="rules-send") {
+                CHECK(node->kind==SCO_WIDGET_BUTTON && node->label && *node->label);
+            } else if(tag=="rules-status") rulesStatus=node->label;
+            else if(tag=="rules-result") rulesResult=node->label;
+            else if(tag=="rules-shortcut") rulesShortcut=node->label;
+            else if(tag=="rules-responses") {
+                CHECK(node->kind==SCO_WIDGET_LIST);
+                rulesResponses.clear();
+                for(uint32_t j=0;j<node->item_count;++j) rulesResponses.emplace_back(node->items[j]);
+            }
+        }
     }
     return SCO_OK;
 }
@@ -134,7 +166,7 @@ sco_result Join(sco_plugin* s,const sc_private_session_join_request_v1* r) {
     if(!admitted) return SCO_UNAVAILABLE;
     networkActive=true;state=SC_PRIVATE_SESSION_CONNECTED;return SCO_OK;
 }
-sco_result Leave(sco_plugin*) { ++leaveCalls;networkActive=false;state=0;return SCO_OK; }
+sco_result Leave(sco_plugin*) { ++leaveCalls;if(refuseLeave) return SCO_UNAVAILABLE;networkActive=false;state=SC_PRIVATE_SESSION_IDLE;return SCO_OK; }
 sco_result State(sc_private_session_state_v1* out) { if(!admitted) return SCO_UNAVAILABLE;out->state=state;out->peer_count=networkActive?2:0;return SCO_OK; }
 int Active() { return networkActive?1:0; }
 uint64_t Self() { return networkActive?selfId:0; }
@@ -176,46 +208,90 @@ sco_result Channel(sco_plugin*,const char* id,uint32_t flags,uint32_t max,sco_ne
     messages[id]=cb;return SCO_OK;
 }
 sco_result Unchannel(sco_plugin*,const char* id) { messages.erase(id);return SCO_OK; }
-int PlayerPose(double p[3],double q[4],uint64_t* z) { p[0]=p[1]=p[2]=0;q[0]=q[1]=q[2]=0;q[3]=1;*z=7;return 1; }
+struct RulesFixture {
+    bool playerPresent=true,zonePresent=true,streamed=false,entitiesPresent=true,transformAvailable=true;
+    uint64_t entityZone=8;
+    unsigned spawnAttempts=0,spawns=0,moveAttempts=0,moves=0,drops=0;
+    sco_result spawnResult=SCO_OK,classResult=SCO_OK;
+    uint64_t lastZone=0;
+    std::array<double,3> lastPos{};
+    std::array<double,4> lastRot{};
+    std::vector<uint64_t> owned;
+    bool Owns(uint64_t id) const { return std::find(owned.begin(),owned.end(),id)!=owned.end(); }
+} rules;
+int PlayerPose(double p[3],double q[4],uint64_t* z) { if(!rules.playerPresent) return 0;p[0]=p[1]=p[2]=0;q[0]=q[1]=q[2]=0;q[3]=1;*z=7;return 1; }
+int EntityZone(uint64_t id,uint64_t* zone) { if(!rules.Owns(id) || !rules.streamed) return 0;*zone=rules.entityZone;return 1; }
 int Record(uint64_t id,sc_game_zone* out) { if(id!=7) return 0;out->epoch=9;out->zone_id=7;out->root_id=7;out->parent_id=0;std::snprintf(out->name,sizeof(out->name),"Synthetic_Zone");return 1; }
 int FindZone(const char* name,sc_game_zone* out) { return !std::strcmp(name,"Synthetic_Zone")?Record(7,out):0; }
-int Convert(uint64_t,uint64_t,const double p[3],const double q[4],double op[3],double oq[4]) { std::memcpy(op,p,24);std::memcpy(oq,q,32);return 1; }
+int Convert(uint64_t from,uint64_t to,const double p[3],const double q[4],double op[3],double oq[4]) {
+    constexpr double half=0.7071067811865475244; // synthetic zone with a quarter-turn relative to root
+    if(!from && to) {
+        if(!rules.zonePresent) return 0;
+        CHECK(q[0]==0 && q[1]==0 && q[2]==0 && q[3]==1);
+        const double originX=to==7?100.0:static_cast<double>(to)*100.0;
+        op[0]=p[1]-200;op[1]=originX-p[0];op[2]=p[2]-300;
+        oq[0]=oq[1]=0;oq[2]=-half;oq[3]=half;return 1;
+    }
+    if(from==7 && !to) {
+        if(!rules.zonePresent) return 0;
+        op[0]=100-p[1];op[1]=200+p[0];op[2]=300+p[2];
+        oq[0]=oq[1]=0;oq[2]=half;oq[3]=half;return 1;
+    }
+    std::memcpy(op,p,24);std::memcpy(oq,q,32);return 1;
+}
 sco_result SpawnActor(sco_plugin* s,const char* cls,uint64_t z,const double[3],uint64_t* id) { CHECK(s==owner && z==7 && std::strstr(cls,"Civilian"));++spawnCalls;*id=100+spawnCalls;return SCO_OK; }
 sco_result RemoveActor(sco_plugin* s,uint64_t id) { CHECK(s==owner && id>=101);++removeCalls;return SCO_OK; }
-constexpr uint64_t bridgeEntity=10000;
-bool bridgeAlive=false,bridgeHasZone=false;
-unsigned bridgeSpawns=0,bridgeMoves=0;
-double bridgeX=0;
-const char* BridgeSpawnAs(sco_plugin* s,const char* cls,const double p[3],uint64_t* id) {
-    CHECK(s==owner && !std::strcmp(cls,"Synthetic_Prop") && p[0]==1);
-    ++bridgeSpawns;*id=bridgeEntity;return nullptr;
+int Alive(uint64_t id) { return rules.Owns(id)?(rules.streamed?1:0):1; }
+void RememberRulePose(uint64_t z,const double p[3],const double q[4]) {
+    rules.lastZone=z;std::copy_n(p,3,rules.lastPos.begin());std::copy_n(q,4,rules.lastRot.begin());
 }
-int BridgeZone(uint64_t id,uint64_t* zone) {
-    CHECK(id==bridgeEntity);
-    if(!bridgeHasZone) return 0;
-    *zone=7;return 1;
+sco_result SpawnRule(sco_plugin* s,const char* cls,uint64_t z,const double p[3],const double q[4],uint64_t* id) {
+    CHECK(s==owner && !std::strcmp(cls,"Synthetic_Rules_Prop") && z==7);
+    ++rules.spawnAttempts;
+    if(rules.spawnResult!=SCO_OK) return rules.spawnResult;
+    *id=10000+(++rules.spawns);rules.owned.push_back(*id);RememberRulePose(z,p,q);return SCO_OK;
 }
-int BridgeTransform(sco_plugin* s,uint64_t id,uint64_t zone,const double p[3],const double q[4]) {
-    CHECK(s==owner && id==bridgeEntity && zone==7 && p[1]==2 && p[2]==3 && q[3]==1);
-    ++bridgeMoves;bridgeX=p[0];return 1;
+sco_result FindRuleClass(const char* name,sc_entity_class_record* out) {
+    CHECK(!std::strcmp(name,"Synthetic_Rules_Prop") && out && out->size==sizeof(*out));
+    return rules.classResult;
 }
-int Alive(uint64_t id) { return id!=bridgeEntity || bridgeAlive; }
+sco_result DropRule(sco_plugin* s,uint64_t id) {
+    const auto it=std::find(rules.owned.begin(),rules.owned.end(),id);
+    CHECK(s==owner && it!=rules.owned.end());
+    if(it==rules.owned.end()) return SCO_NOT_FOUND;
+    rules.owned.erase(it);++rules.drops;return SCO_OK;
+}
 double lastGhostX=0;
-sco_result Transform(sco_plugin* s,uint64_t id,uint64_t z,const double p[3],const double[4]) { CHECK(s==owner && id>=101 && z==7);++transformCalls;lastGhostX=p[0];return SCO_OK; }
-sco_net_v1 net{};sco_widgets_v1 widgets{};sco_storage_v1 storage{};sc_private_session_v1 broker{};
+sco_result Transform(sco_plugin* s,uint64_t id,uint64_t z,const double p[3],const double q[4]) {
+    if(rules.Owns(id)) {
+        CHECK(s==owner && rules.streamed && z==rules.entityZone);++rules.moveAttempts;
+        if(!rules.transformAvailable) return SCO_NOT_FOUND; // streamed out between alive and mutation
+        ++rules.moves;RememberRulePose(z,p,q);return SCO_OK;
+    }
+    CHECK(s==owner && id>=101 && z==7);++transformCalls;lastGhostX=p[0];return SCO_OK;
+}
+sco_net_v1 net{};sco_widgets_v1 widgets{};sco_storage_v1 storage{};sco_ui_v1 ui{};sc_private_session_v1 broker{};
+std::string boundChord,boundCommand;unsigned bindCalls=0;
+bool refuseHotkey=false;
 sc_spatial_v1 spatial{};sc_game_spatial_v1 poses{};sc_actors_v1 actors{};sc_entities_v1 entities{};
-sc_spawn_service_v1 spawnService{};
+sco_result BindHotkey(sco_plugin* s,const char* chord,const char* command,const sco_arg* a,uint32_t n) {
+    if(s!=owner || !chord || !command) return SCO_BAD_ARG;
+    ++bindCalls;boundChord=chord;boundCommand=command;
+    CHECK(n==1 && a && a->type==SCO_ARG_INT && a->v.i==7777 && commands.count(command));
+    return refuseHotkey?SCO_BAD_ARG:SCO_OK;
+}
 sco_result Query(const char* name,uint32_t version,const void** out) {
     *out=nullptr;
     if(!std::strcmp(name,SCO_NET_NAME)) *out=&net;
     else if(!std::strcmp(name,SCO_WIDGETS_NAME)) { widgetVersion=version;if(widgetsPresent && version==SCO_WIDGETS_VERSION_1_2) *out=&widgets; }
     else if(!std::strcmp(name,SCO_STORAGE_NAME)) { storageVersion=version;if(storagePresent && version==SCO_STORAGE_VERSION_1_1) *out=&storage; }
     else if(!std::strcmp(name,SC_PRIVATE_SESSION_NAME) && brokerPresent) *out=&broker;
+    else if(!std::strcmp(name,SCO_UI_NAME)) { ui.size=sizeof(ui);ui.bind_hotkey=BindHotkey;*out=&ui; }
     else if(!std::strcmp(name,SC_SPATIAL_SERVICE_NAME)) *out=&spatial;
     else if(!std::strcmp(name,SC_GAME_SPATIAL_NAME)) *out=&poses;
     else if(!std::strcmp(name,SC_ACTORS_NAME)) *out=&actors;
-    else if(!std::strcmp(name,SC_ENTITIES_NAME)) *out=&entities;
-    else if(!std::strcmp(name,SC_SPAWN_SERVICE_NAME) && version==SC_SPAWN_SERVICE_VERSION) *out=&spawnService;
+    else if(!std::strcmp(name,SC_ENTITIES_NAME) && rules.entitiesPresent &&
+            (version==SC_ENTITIES_VERSION_1_0 || version==SC_ENTITIES_VERSION_1_2)) *out=&entities;
     return *out?SCO_OK:SCO_NOT_FOUND;
 }
 void UI(uint32_t id,uint32_t kind,const char* text=nullptr,double value=0) {
@@ -223,6 +299,16 @@ void UI(uint32_t id,uint32_t kind,const char* text=nullptr,double value=0) {
     if(id==21 && kind==SCO_WIDGET_TEXT_INPUT && text) chatDraft=text; // the widget owns the live edit until the panel is refreshed
     sco_widget_event event{};event.size=sizeof(event);event.node_id=id;event.kind=kind;event.text=text;event.value=value;event.index=static_cast<int32_t>(value);
     panelCallback("multiplayer.session",&event,nullptr);
+}
+void RulesUI(const char* tag,uint32_t kind,const char* text=nullptr) {
+    const auto found=rulesNodeIds.find(tag);
+    CHECK(found!=rulesNodeIds.end());
+    if(found==rulesNodeIds.end()) return;
+    if(kind==SCO_WIDGET_TEXT_INPUT && text) {
+        if(!std::strcmp(tag,"rules-port")) rulesPortDraft=text;
+        else if(!std::strcmp(tag,"rules-command")) rulesCommandDraft=text;
+    }
+    UI(found->second,kind,text);
 }
 void Tick() { CHECK(events.count("tick"));if(events.count("tick")) events["tick"]("tick",nullptr,nullptr); }
 void StateEvent(bool active) {
@@ -237,8 +323,8 @@ void Deliver(const char* channel,uint64_t from,const Bytes& bytes) {
     CHECK(messages.count(channel));if(messages.count(channel)) messages.at(channel)(from,bytes.data(),static_cast<uint32_t>(bytes.size()),nullptr);
 }
 std::string StatusText() { char out[512]="";commands.at("multiplayer.status").fn(nullptr,0,nullptr,out,sizeof(out));return out; }
-Bytes PoseBytes(uint32_t seq,double x) {
-    mpwire::Pose pose{};pose.seq=seq;pose.levels=1;std::snprintf(pose.lv[0].name,sizeof(pose.lv[0].name),"Synthetic_Zone");pose.lv[0].rot[3]=1;pose.lv[0].pos[0]=x;
+Bytes PoseBytes(uint32_t seq,double x,uint64_t senderMs=0) {
+    mpwire::Pose pose{};pose.seq=seq;pose.senderMs=senderMs;pose.levels=1;std::snprintf(pose.lv[0].name,sizeof(pose.lv[0].name),"Synthetic_Zone");pose.lv[0].rot[3]=1;pose.lv[0].pos[0]=x;
     uint8_t data[mpwire::kMaxPose];const size_t n=mpwire::EncodePose(pose,data,sizeof(data));return Bytes(data,data+n);
 }
 Bytes SpawnBytes(uint64_t peer) {
@@ -350,7 +436,7 @@ void ChatSessions(const sco_api* api,sco_result (*load)(const sco_api*,sco_plugi
     Tick();
     CHECK(chatRows.size()==14 && chatRows[9]=="Remote #3: zq /multiplayer.leave" && chatRows[10]=="Remote #3: zq multiplayer.goto Remote");
     CHECK(chatRows[11]=="Remote #3: zq %s%n%x %d" && chatRows[12]=="Remote #3: zq !leave" && chatRows.back()=="Remote #3: zq {host} ${HOME} `id`");
-    CHECK(leaveCalls==leavesBefore && hostCalls==hostsBefore && joinCalls==joinsBefore && networkActive && commands.size()==3);
+    CHECK(leaveCalls==leavesBefore && hostCalls==hostsBefore && joinCalls==joinsBefore && networkActive);
     CHECK(sent()==3); // the lines only came in: chat never answers one
     // The history keeps the last 32 lines.
     members={1,2,3,4,5,6,7,8};memberTotal=8;
@@ -381,15 +467,21 @@ void ChatSessions(const sco_api* api,sco_result (*load)(const sco_api*,sco_plugi
     CHECK(commands.at("multiplayer.leave").fn(nullptr,0,nullptr,output,sizeof(output))==SCO_OK);
     CHECK(chatRows.empty() && chatDraft.empty() && chatSendDisabled && StatusText().find("chat:")==std::string::npos);
     said(2,"zq after leave");Tick();CHECK(chatRows.empty());
-    // The end of a session clears them too.
-    members={1,2};memberTotal=2;networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;StateEvent(true);PeerEvent(SCO_NET_PEER_JOINED,2);Deliver(mpprotocol::kChannel,2,player);
-    said(2,"zq second session");type("zq draft at the end");Tick();
+    // Polling can discover a new session before the state event. Only the old draft is lost.
+    type("zq before polled activation");
+    members={1,2};memberTotal=2;networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;Tick();
+    CHECK(chatRows.empty() && chatDraft.empty() && !chatSendDisabled);
+    PeerEvent(SCO_NET_PEER_JOINED,2);Deliver(mpprotocol::kChannel,2,player);
+    said(2,"zq second session");type("zq draft at the end");StateEvent(true);Tick();
     CHECK(chatRows.size()==1 && chatDraft=="zq draft at the end");
     networkActive=false;state=SC_PRIVATE_SESSION_IDLE;StateEvent(false);Tick();
     CHECK(chatRows.empty() && chatDraft.empty());
     // Unloading clears them: the module's state outlives unload here, so a reload would show them if they stayed.
-    networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;StateEvent(true);PeerEvent(SCO_NET_PEER_JOINED,2);Deliver(mpprotocol::kChannel,2,player);
-    said(2,"zq before unload");type("zq draft before unload");Tick();CHECK(chatRows.size()==1 && chatDraft=="zq draft before unload");
+    type("zq not for the next session");
+    networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;PeerEvent(SCO_NET_PEER_JOINED,2);Deliver(mpprotocol::kChannel,2,player);
+    said(2,"zq before the first tick");StateEvent(true);Tick();
+    CHECK(chatRows==std::vector<std::string>({"Remote #2: zq before the first tick"}) && chatDraft.empty());
+    type("zq draft before unload");
     unload();CHECK(messages.empty() && events.empty());
     Reset();CHECK(load(api,owner)==SCO_OK);CHECK(chatRows.empty() && chatDraft.empty());
     CHECK(LogCount("zq")==0 && StatusText().find("zq")==std::string::npos && panelStatus.find("zq")==std::string::npos); // no chat text in mod.log or the status
@@ -474,12 +566,14 @@ void ChatSessions(const sco_api* api,sco_result (*load)(const sco_api*,sco_plugi
 
     // Editing the chat box must not replace the panel before a queued Send click from that panel pass.
     Reset();modLog.clear();serverIsRelay=false;selfId=1;members={1};memberTotal=1;sentCount.clear();sentLast.clear();
-    CHECK(load(api,owner)==SCO_OK);networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;StateEvent(true);
+    CHECK(load(api,owner)==SCO_OK);type("zq stale edit");
+    networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;
     const unsigned beforeEdit=panelUpdates;
     type("zq edit then send in one panel pass");
     CHECK(chatDraft=="zq edit then send in one panel pass" && panelUpdates==beforeEdit);
     UI(22,SCO_WIDGET_BUTTON);
     CHECK(sent()==1 && chatRows.back()=="You: zq edit then send in one panel pass");
+    StateEvent(true);Tick();CHECK(chatRows==std::vector<std::string>({"You: zq edit then send in one panel pass"}) && chatDraft.empty());
     unload();
     members=savedMembers;memberTotal=savedTotal;selfId=savedSelf;serverIsRelay=savedRelay;failChatSend=false;peerNames.clear();
 }
@@ -545,84 +639,315 @@ void ChatLayoutChecks() {
     CHECK(!ChatReads(ChatRaw(1,0,160,cutAtEnd)));
     CHECK(ChatBytes(std::string("a\0b",3)).empty() && ChatBytes("a\nb").empty() && ChatBytes("a\tb").empty());
 }
-void BridgeMoveWorkflow(const sco_api& api,sco_result (*load)(const sco_api*,sco_plugin*),void (*unload)()) {
-#ifdef _WIN32
-    WSADATA wsa{};
-    if(WSAStartup(MAKEWORD(2,2),&wsa)!=0) { CHECK(false);return; }
-#endif
-    const auto fd=socket(AF_INET,SOCK_DGRAM,0);
-    CHECK(fd!=SC_BRIDGE_INVALID);
-    if(fd!=SC_BRIDGE_INVALID) {
-        sockaddr_in relay{};
-        relay.sin_family=AF_INET;
-        relay.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-#ifdef _WIN32
-        int addressSize=sizeof(relay);
+// Real UDP loopback, with the synthetic host polled by this test on the same thread.
+// An ephemeral port permits parallel runs without a fixed-port dependency.
+struct RulesSocket {
+#if defined(_WIN32)
+    using RequestLength=int;
+    SOCKET fd=INVALID_SOCKET;
+    bool initialized=false;
+    bool Open() const { return fd!=INVALID_SOCKET; }
 #else
-        socklen_t addressSize=sizeof(relay);
+    using RequestLength=socklen_t;
+    int fd=-1;
+    bool Open() const { return fd>=0; }
 #endif
-        if(bind(fd,reinterpret_cast<sockaddr*>(&relay),addressSize)==0 &&
-           getsockname(fd,reinterpret_cast<sockaddr*>(&relay),&addressSize)==0) {
-            spawnService.size=sizeof(spawnService);
-            spawnService.spawn_as=BridgeSpawnAs;
-            spawnService.set_entity_transform=BridgeTransform;
-            spatial.zone_of_entity=BridgeZone;
-            Reset();modLog.clear();serverIsRelay=false;selfId=1;members={1,2};memberTotal=2;
-            db={{"name","Pilot"},{"bridge_enabled","1"},{"bridge_port",std::to_string(ntohs(relay.sin_port))}};
-            const auto result=load(&api,owner);
-            CHECK(result==SCO_OK);
-            if(result==SCO_OK) {
-                networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;StateEvent(true);Tick();
-                fd_set readable;FD_ZERO(&readable);FD_SET(fd,&readable);
-                timeval deadline{1,0};
-#ifdef _WIN32
-                const int nfds=0;
-#else
-                const int nfds=fd+1;
+    sockaddr_in peer{};
+    uint16_t port=0;
+    RulesSocket() {
+#if defined(_WIN32)
+        WSADATA wsa{};
+        initialized=WSAStartup(MAKEWORD(2,2),&wsa)==0;
+        if(!initialized) return;
 #endif
-                if(select(nfds,&readable,nullptr,nullptr,&deadline)==1) {
-                    char hello[128]{};
-                    sockaddr_in plugin{};
-                    addressSize=sizeof(plugin);
-                    const auto got=recvfrom(fd,hello,sizeof(hello),0,reinterpret_cast<sockaddr*>(&plugin),&addressSize);
-                    const auto expected=sc::wire::Frame(sc::wire::Kind::Hello,"Pilot");
-                    CHECK(got==static_cast<int>(expected.size()) && !std::memcmp(hello,expected.data(),expected.size()));
-                    const auto sendFrame=[&](sc::wire::Kind kind,const Bytes& payload) {
-                        const auto frame=sc::wire::Frame(kind,payload.data(),payload.size());
-                        CHECK(sendto(fd,reinterpret_cast<const char*>(frame.data()),static_cast<int>(frame.size()),0,
-                                     reinterpret_cast<const sockaddr*>(&plugin),addressSize)==static_cast<int>(frame.size()));
-                    };
-                    Bytes spawn;sc::wire::PutEntitySpawn(spawn,1,1,0,0,"Synthetic_Prop");
-                    sendFrame(sc::wire::Kind::EntitySpawn,spawn);
-                    for(double x:{10.,20.}) {
-                        Bytes move;sc::wire::PutU64(move,1);sc::wire::PutF64(move,x);
-                        sc::wire::PutF64(move,2);sc::wire::PutF64(move,3);
-                        sendFrame(sc::wire::Kind::EntityMove,move);
-                    }
-                    sendFrame(sc::wire::Kind::Chat,Bytes{'e','n','d'});
-                    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(1);
-                    do {
-                        Tick();
-                        if(LogCount("server: end")) break;
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    } while(std::chrono::steady_clock::now()<until);
-                    CHECK(LogCount("server: end")==1 && bridgeSpawns==1 && bridgeMoves==0);
-                    bridgeAlive=true;Tick();CHECK(bridgeMoves==0); // entity is alive but has no zone yet
-                    bridgeHasZone=true;Tick();CHECK(bridgeMoves==1 && bridgeX==20);
-                    Tick();CHECK(bridgeMoves==1); // successful retry was consumed
-                } else CHECK(!"bridge HELLO did not reach the loopback relay");
-                unload();
-            }
-        } else CHECK(!"could not bind loopback relay");
-#ifdef _WIN32
-        closesocket(fd);
+        Bind(0);
+    }
+    bool Bind(uint16_t requested) {
+        Close();
+        peer={};port=0;
+        fd=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+        if(!Open()) return false;
+        sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);addr.sin_port=htons(requested);
+        if(bind(fd,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr))!=0) { Close();return false; }
+        RequestLength n=sizeof(addr);
+        if(getsockname(fd,reinterpret_cast<sockaddr*>(&addr),&n)==0) port=ntohs(addr.sin_port);
+        return port!=0;
+    }
+    void Close() {
+        if(!Open()) return;
+#if defined(_WIN32)
+        closesocket(fd);fd=INVALID_SOCKET;
 #else
-        close(fd);
+        close(fd);fd=-1;
 #endif
     }
-#ifdef _WIN32
-    WSACleanup();
+    ~RulesSocket() {
+        Close();
+#if defined(_WIN32)
+        if(initialized) WSACleanup();
 #endif
+    }
+    Bytes Receive(int waitMs=0) {
+        fd_set read;FD_ZERO(&read);FD_SET(fd,&read);
+        timeval wait{};wait.tv_usec=waitMs*1000;
+#if defined(_WIN32)
+        const int ready=select(0,&read,nullptr,nullptr,&wait);
+#else
+        const int ready=select(fd+1,&read,nullptr,nullptr,&wait);
+#endif
+        if(ready!=1) return {};
+        uint8_t data[2048];RequestLength size=sizeof(peer);
+        const auto n=recvfrom(fd,reinterpret_cast<char*>(data),sizeof(data),0,reinterpret_cast<sockaddr*>(&peer),&size);
+        return n>0?Bytes(data,data+n):Bytes{};
+    }
+    void Send(const Bytes& frame) {
+        CHECK(peer.sin_port && sendto(fd,reinterpret_cast<const char*>(frame.data()),static_cast<int>(frame.size()),0,
+                                    reinterpret_cast<const sockaddr*>(&peer),sizeof(peer))==static_cast<int>(frame.size()));
+    }
+    Bytes ReadFrame(rulesWire::Kind kind,int waitMs=0) {
+        for(auto frame=Receive(waitMs);!frame.empty();frame=Receive(waitMs)) {
+            rulesWire::FrameView view{};
+            const bool valid=rulesWire::Decode(frame.data(),frame.size(),view);CHECK(valid);
+            if(valid && view.kind==kind) return frame;
+        }
+        return {};
+    }
+    Bytes Read(rulesWire::Kind kind,int waitMs=0) {
+        const auto frame=ReadFrame(kind,waitMs);
+        return frame.empty()?Bytes{}:Bytes(frame.begin()+3,frame.end());
+    }
+};
+void RulesWorkflow(const sco_api* api,sco_result (*load)(const sco_api*,sco_plugin*),void (*unload)()) {
+    using rulesWire::Kind;
+    using namespace std::chrono;
+    const auto drive=[](const auto& observed,milliseconds timeout) {
+        const auto deadline=steady_clock::now()+timeout;
+        do {
+            Tick();
+            if(observed()) return true;
+            std::this_thread::sleep_for(milliseconds(5));
+        } while(steady_clock::now()<deadline);
+        return false;
+    };
+    RulesSocket fixture;
+    CHECK(fixture.port!=0);if(!fixture.port) return;
+    RulesSocket replacement;
+    CHECK(replacement.port && replacement.port!=fixture.port);if(!replacement.port || replacement.port==fixture.port) return;
+    RulesSocket* host=&fixture;
+    const auto saved=db;
+    Reset();modLog.clear();sentCount.clear();
+    selfId=1;members={1,2};memberTotal=2;serverIsRelay=false;
+    refuseHotkey=true;const auto loaded=load(api,owner);refuseHotkey=false;
+    CHECK(loaded==SCO_OK);if(loaded!=SCO_OK) return;
+    CHECK(rulesShortcut.find("unavailable")!=std::string::npos && LogCount("shortcut unavailable")==1);
+    const auto disabled=[](const char* tag) {
+        const auto found=rulesNodeFlags.find(tag);
+        CHECK(found!=rulesNodeFlags.end());
+        return found!=rulesNodeFlags.end() && (found->second&SCO_WIDGET_DISABLED)!=0;
+    };
+    const auto pressRules=[](const char* tag) { RulesUI(tag,SCO_WIDGET_BUTTON); };
+    const auto selectRulesPort=[](uint16_t port) { RulesUI("rules-port",SCO_WIDGET_TEXT_INPUT,std::to_string(port).c_str()); };
+    const auto sendRules=[](const char* line) { RulesUI("rules-command",SCO_WIDGET_TEXT_INPUT,line);RulesUI("rules-send",SCO_WIDGET_BUTTON); };
+    const auto received=[](RulesSocket& socket,const char* text) {
+        const auto body=socket.Read(Kind::Chat,100);
+        return std::string(body.begin(),body.end())==text;
+    };
+    const auto command=[](const char* text) {
+        char out[256];sco_arg arg{};arg.type=SCO_ARG_STRING;arg.v.s=text;
+        return commands.at("multiplayer.rules").fn(&arg,1,nullptr,out,sizeof(out));
+    };
+    const auto connect=[](int port) {
+        char out[256];sco_arg arg{};arg.type=SCO_ARG_INT;arg.v.i=port;
+        return commands.at("multiplayer.rules.connect").fn(&arg,1,nullptr,out,sizeof(out));
+    };
+    const auto startPrivate=[] { networkActive=true;state=SC_PRIVATE_SESSION_HOSTING; };
+    auto leave=[] {
+        char out[256];
+        return commands.at("multiplayer.leave").fn(nullptr,0,nullptr,out,sizeof(out));
+    };
+    auto acknowledge=[&] { host->Send(rulesWire::Frame(Kind::HelloAck,"fixture-host-secret|30|0"));Tick(); };
+    auto spawn=[&](uint64_t id,double x=110) {
+        Bytes payload;rulesWire::PutEntitySpawn(payload,id,x,220,330,"Synthetic_Rules_Prop");
+        host->Send(rulesWire::Frame(Kind::EntitySpawn,payload.data(),payload.size()));
+    };
+    auto move=[&](uint64_t id,double x,double y,double z) {
+        Bytes payload;rulesWire::PutU64(payload,id);rulesWire::PutF64(payload,x);rulesWire::PutF64(payload,y);rulesWire::PutF64(payload,z);
+        host->Send(rulesWire::Frame(Kind::EntityMove,payload.data(),payload.size()));
+    };
+    CHECK(command("/fixture-command-secret")==SCO_UNAVAILABLE && connect(fixture.port)==SCO_UNAVAILABLE);
+    pressRules("rules-connect");CHECK(rulesResult.find("admitted private session")!=std::string::npos);
+    startPrivate();CHECK(command("/fixture-command-secret")==SCO_UNAVAILABLE && fixture.Receive().empty());
+    CHECK(connect(0)==SCO_BAD_ARG && connect(65536)==SCO_BAD_ARG && fixture.Receive().empty());
+    RulesUI("rules-port",SCO_WIDGET_TEXT_INPUT,"7777x");pressRules("rules-connect");
+    CHECK(rulesResult.find("1 to 65535")!=std::string::npos && !disabled("rules-port") && fixture.Receive().empty());
+    const auto edits=panelUpdates;
+    selectRulesPort(fixture.port);CHECK(panelUpdates==edits);
+    pressRules("rules-connect");StateEvent(true);Tick(); // first session-up after explicit IPC activation
+    CHECK(disabled("rules-port") && disabled("rules-send") && !disabled("rules-disconnect") &&
+          rulesPortDraft==std::to_string(fixture.port) && rulesStatus.find("127.0.0.1:"+rulesPortDraft)!=std::string::npos);
+    const auto hello=fixture.Read(Kind::Hello,100);CHECK(std::string(hello.begin(),hello.end())=="Pilot");
+    if(hello.empty()) { unload();return; }
+    CHECK(connect(fixture.port)==SCO_OK);Tick(); // same port does not restart an in-flight handshake
+    StateEvent(true);Tick(); // duplicate session-up during the handshake
+    CHECK(command("/fixture-command-secret")==SCO_UNAVAILABLE && fixture.Receive().empty());
+    fixture.Send(rulesWire::Frame(Kind::HelloAck,"fixture-host-secret|30|-1"));spawn(1);Tick();
+    CHECK(rules.spawns==0 && command("/fixture-command-secret")==SCO_UNAVAILABLE && fixture.Receive().empty());
+    // First HELLO had no valid ACK. Another frame goes out at the retry interval, not on every tick.
+    CHECK(drive([&] { return fixture.Read(Kind::Hello)==hello && !hello.empty(); },milliseconds(1250)));
+    acknowledge();
+    const Bytes wake={8,0,0};
+    CHECK(fixture.ReadFrame(Kind::Wake,100)==wake);
+    CHECK(!disabled("rules-send") && rulesStatus.find("Ready:")==0 && LogCount("rules IPC handshake complete")==1);
+    const auto pose=fixture.Read(Kind::PlayerState,100);
+    const auto expectedPose=rulesWire::PlayerState(100,200,300);
+    CHECK(pose==Bytes(expectedPose.begin()+3,expectedPose.end()) && rules.spawns==0);
+    CHECK(command("plain text")==SCO_BAD_ARG && command("/")==SCO_BAD_ARG && fixture.Read(Kind::Chat).empty());
+    Deliver(mpprotocol::kChannel,2,Bytes({mpprotocol::kGeneration,mpprotocol::kPlayer}));
+    Deliver("multiplayer.chat",2,ChatBytes("/incoming-not-a-command"));
+    UI(21,SCO_WIDGET_TEXT_INPUT,"/outgoing-not-a-command");UI(22,SCO_WIDGET_BUTTON);Tick();
+    CHECK(chatRows==std::vector<std::string>({"Remote #2: /incoming-not-a-command","You: /outgoing-not-a-command"}));
+    CHECK(sentCount["multiplayer.chat"]==1 && fixture.Read(Kind::Chat).empty());
+    sendRules("/fixture-command-secret");CHECK(received(fixture,"/fixture-command-secret"));
+    CHECK(rulesCommandDraft.empty() && rulesResult.find("delivery not confirmed")!=std::string::npos);
+    fixture.Send(rulesWire::Frame(Kind::Chat,"/fixture-reply-secret"));
+    fixture.Send(rulesWire::Frame(Kind::Chat,"bad\nfixture-line"));Tick();
+    CHECK(chatRows==std::vector<std::string>({"Remote #2: /incoming-not-a-command","You: /outgoing-not-a-command"}));
+    CHECK(rulesResponses==std::vector<std::string>({"/fixture-reply-secret"}));
+    CHECK(sentCount["multiplayer.chat"]==1 && fixture.Read(Kind::Chat).empty());
+    // Until both the player's frame and conversion are available, neither a spawn nor a
+    // substitute placement is allowed. Once both recover, the exact queued world pose is used.
+    rules.playerPresent=false;spawn(7);Tick();CHECK(rules.spawns==0);
+    CHECK(drive([&] {
+        const auto frame=fixture.Receive();
+        if(!frame.empty()) CHECK(frame==wake); // no fabricated PLAYER_STATE while pose is missing
+        return frame==wake;
+    },milliseconds(600)));
+    CHECK(rules.spawns==0 && fixture.Read(Kind::PlayerState).empty());
+    sendRules("/no-pose");CHECK(received(fixture,"/no-pose"));
+    rules.playerPresent=true;rules.zonePresent=false;Tick();CHECK(rules.spawns==0);
+    rules.zonePresent=true;Tick();
+    CHECK(rules.spawns==1 && rules.lastZone==7 && (rules.lastPos==std::array<double,3>{20,-10,30}));
+    CHECK(rules.lastRot[0]==0 && rules.lastRot[1]==0 && rules.lastRot[2]<-0.7 && rules.lastRot[3]>0.7);
+    CHECK(connect(fixture.port)==SCO_OK);
+    CHECK(connect(replacement.port)==SCO_UNAVAILABLE);Tick();
+    CHECK(rules.owned.size()==1 && rules.drops==0 && fixture.Read(Kind::Hello).empty());
+    spawn(7,950);move(7,801,202,303);Tick();CHECK(rules.spawns==1 && rules.moves==0);
+    move(7,905,208,307);Tick();CHECK(rules.moveAttempts==0);
+    rules.streamed=true;rules.transformAvailable=false;Tick();
+    CHECK(rules.moveAttempts==1 && rules.moves==0);
+    rules.transformAvailable=true;rules.entityZone=9;Tick();
+    CHECK(rules.moves==1 && rules.lastZone==9 && (rules.lastPos==std::array<double,3>{8,-5,7}) && rules.lastRot[2]<-0.7);
+    Tick();CHECK(rules.moveAttempts==2 && rules.moves==1); // SCO_OK is 0: the successful move is no longer pending
+    Bytes removed;rulesWire::PutU64(removed,7);
+    fixture.Send(rulesWire::Frame(Kind::EntityRemove,removed.data(),removed.size()));Tick();
+    CHECK(rules.drops==1 && rules.owned.empty());
+    // Ambiguous SDK NOT_FOUND with no registry answer and TOO_MANY both retry,
+    // but no output id is committed until the owned spawn actually succeeds.
+    for(const auto& [refusal,id]:{std::pair{SCO_NOT_FOUND,uint64_t{8}},std::pair{SCO_TOO_MANY,uint64_t{9}}}) {
+        const auto oldAttempts=rules.spawnAttempts,oldSpawns=rules.spawns;
+        rules.classResult=SCO_UNAVAILABLE;rules.spawnResult=refusal;spawn(id);Tick();
+        CHECK(rules.spawnAttempts==oldAttempts+1 && rules.spawns==oldSpawns && rules.owned.size()==oldSpawns-1);
+        rules.spawnResult=SCO_OK;move(id,110,245,330);Tick();
+        CHECK(rules.spawnAttempts==oldAttempts+1); // neither ticks nor move packets bypass backoff
+        CHECK(drive([&] { return rules.spawns==oldSpawns+1; },milliseconds(350)));
+        CHECK(rules.spawnAttempts==oldAttempts+2 && (rules.lastPos==std::array<double,3>{45,-10,30}));
+        CHECK(rulesResult.find("placed after retry")!=std::string::npos);
+    }
+    const auto attempts=rules.spawnAttempts;
+    rules.classResult=SCO_NOT_FOUND;rules.spawnResult=SCO_NOT_FOUND;spawn(10);Tick();
+    CHECK(rules.spawnAttempts==attempts+1 && rulesResult.find("class not found")!=std::string::npos);
+    rules.spawnResult=SCO_OK;move(10,110,220,330);Tick();
+
+    const auto ghostActive=[] {
+        return panelRows.size()==1 && panelRows.front().find("pose observed (v2 motion); avatar owned ghost")!=std::string::npos;
+    };
+    const auto ghosts=spawnCalls,removedGhosts=removeCalls;
+    Deliver("multiplayer.spawn",2,SpawnBytes(2));Deliver("multiplayer.pose",2,PoseBytes(1,3));Tick();
+    CHECK(spawnCalls==ghosts+1 && ghostActive());
+    const auto outgoingDespawns=sentCount["multiplayer.despawn"];
+    StateEvent(true); // a repeated up notification cannot clear owned props or independent chat
+    refuseLeave=true;
+    CHECK(leave()==SCO_UNAVAILABLE);refuseLeave=false;
+    Tick();CHECK(networkActive && rules.owned.size()==2 && rules.drops==1 && removeCalls==removedGhosts);
+    CHECK(sentCount["multiplayer.despawn"]==outgoingDespawns && chatRows.size()==2 && !disabled("rules-send"));
+    CHECK(command("/after-refused-leave")==SCO_OK && received(fixture,"/after-refused-leave"));
+    CHECK(fixture.Read(Kind::Hello).empty());
+    rules.playerPresent=false;
+    // Distinguish the last genuine PLAYER_STATES heartbeat from prior gameplay
+    // frames: ignoring it would expire admission noticeably too soon.
+    for(unsigned i=0;i<2;++i)
+        CHECK(drive([&] { return fixture.ReadFrame(Kind::Wake)==wake; },milliseconds(600)));
+    CHECK(removeCalls==removedGhosts+1 && !ghostActive()); // local pose loss, not a Rules reconnect
+
+    // Restore both poses so the replacement tests an independently live co-presence ghost.
+    rules.playerPresent=true;Deliver("multiplayer.pose",2,PoseBytes(2,4,100));Tick();
+    CHECK(spawnCalls==ghosts+2 && removeCalls==removedGhosts+1 && ghostActive());
+    const auto preReconnectRemovals=removeCalls,preReconnectSpawns=spawnCalls;
+
+    // Replace the server at precisely the same port. WAKE has no reply; without a
+    // genuine server frame the lease must expire, even if malformed packets arrive.
+    Bytes peerState;rulesWire::PutU32(peerState,0);
+    rulesWire::PutF64(peerState,0);rulesWire::PutF64(peerState,0);rulesWire::PutF64(peerState,0);
+    fixture.Send(rulesWire::Frame(Kind::PlayerStates,peerState.data(),peerState.size()));Tick();
+    const auto lastHeartbeat=steady_clock::now();
+    const sockaddr_in oldEndpoint=fixture.peer;
+    const uint16_t samePort=fixture.port;
+    if(!fixture.Bind(samePort)) { CHECK(false);unload();rules=RulesFixture();return; }
+    const std::string selectedRulesEndpoint="127.0.0.1:"+std::to_string(samePort);
+    CHECK(fixture.port==samePort && rulesPortDraft==std::to_string(samePort) && disabled("rules-port"));
+    bool injected=false;
+    const bool readmitted=drive([&] {
+        if(!injected && steady_clock::now()-lastHeartbeat>=milliseconds(700)) {
+            fixture.peer=oldEndpoint;
+            fixture.Send(rulesWire::Frame(Kind::PlayerStates,"bad length"));
+            fixture.Send(rulesWire::Frame(Kind::HelloAck,"fixture-host-secret|30|-1"));
+            fixture.Send(wake); // client-to-server only
+            injected=true;
+        }
+        return fixture.Read(Kind::Hello)==hello;
+    },milliseconds(3450));
+    CHECK(readmitted && injected);
+    if(!readmitted) { unload();rules=RulesFixture();return; }
+    CHECK(fixture.peer.sin_port!=oldEndpoint.sin_port);
+    CHECK(steady_clock::now()-lastHeartbeat>=milliseconds(2950));
+    CHECK(rules.drops==3 && rules.owned.empty() && rules.spawnAttempts==attempts+1);
+    CHECK(removeCalls==preReconnectRemovals && spawnCalls==preReconnectSpawns && ghostActive());
+    CHECK(disabled("rules-send") && disabled("rules-port") && rulesStatus.find("Reconnecting: "+selectedRulesEndpoint)==0 && rulesResponses.empty());
+    CHECK(command("/fixture-command-secret")==SCO_UNAVAILABLE);
+    acknowledge();
+    CHECK(LogCount("rules IPC handshake complete")==2 && fixture.ReadFrame(Kind::Wake,100)==wake);
+    CHECK(!disabled("rules-send") && disabled("rules-port") && rulesStatus.find("Ready: "+selectedRulesEndpoint)==0);
+    CHECK(removeCalls==preReconnectRemovals && spawnCalls==preReconnectSpawns && ghostActive());
+    sendRules("/new-endpoint");CHECK(received(fixture,"/new-endpoint"));
+    fixture.Send(rulesWire::Frame(Kind::Chat,"replacement response"));Tick();
+    CHECK(rulesResponses==std::vector<std::string>({"replacement response"}) && chatRows.size()==2);
+    spawn(8);Tick();CHECK(rules.spawns==4 && rules.owned.size()==1);
+
+    spawn(11);rules.entitiesPresent=false;members={2};memberTotal=1;
+    Tick();CHECK(rules.spawns==4 && rules.drops==3);
+    CHECK(command("/fixture-command-secret")==SCO_UNAVAILABLE && fixture.Read(Kind::Chat).empty());
+    rules.entitiesPresent=true;Tick();CHECK(rules.drops==4 && rules.owned.empty());
+    members={1,2};memberTotal=2;Tick();CHECK(fixture.Read(Kind::Hello).empty());
+    CHECK(connect(replacement.port)==SCO_UNAVAILABLE && replacement.Receive().empty());
+    pressRules("rules-connect");Tick();CHECK(fixture.Read(Kind::Hello,100)==hello);
+    acknowledge();spawn(7);Tick();CHECK(rules.spawns==5);
+    const auto beforeDisconnect=leaveCalls;
+    pressRules("rules-disconnect");Tick();
+    CHECK(leaveCalls==beforeDisconnect && networkActive && rules.drops==5 && rules.owned.empty() && disabled("rules-send"));
+    CHECK(disabled("rules-port") && connect(replacement.port)==SCO_UNAVAILABLE && fixture.Read(Kind::Hello).empty());
+    pressRules("rules-connect");Tick();CHECK(fixture.Read(Kind::Hello,100)==hello);
+    acknowledge();spawn(7);Tick();CHECK(rules.spawns==6 && rules.owned.size()==1);
+    CHECK(leave()==SCO_OK && rules.drops==6 && rules.owned.empty() && command("/fixture-command-secret")==SCO_UNAVAILABLE);
+    CHECK(!disabled("rules-port"));
+    startPrivate();StateEvent(true);Tick();CHECK(fixture.Read(Kind::Hello).empty());
+    host=&replacement;selectRulesPort(replacement.port);pressRules("rules-connect");Tick();
+    CHECK(replacement.Read(Kind::Hello,100)==hello);
+    acknowledge();rules.streamed=false;spawn(7);Tick();CHECK(rules.spawns==7);
+    unload();CHECK(rules.drops==7 && rules.owned.empty());
+    for(const char* secret:{"fixture-host-secret","fixture-command-secret","fixture-reply-secret","Pilot"})
+        CHECK(LogCount(secret)==0);
+    CHECK(db==saved); // the activation never writes persisted plugin settings
+    rules=RulesFixture();
 }
 }
 int main(int argc,char** argv) {
@@ -645,13 +970,17 @@ int main(int argc,char** argv) {
     widgets.size=sizeof(widgets);widgets.set_panel=SetPanel;widgets.remove_panel=RemovePanel;
     storage.size=sizeof(storage);storage.put=Put;storage.get=Get;storage.del=Delete;storage.begin=Begin;storage.commit=Commit;storage.rollback=Rollback;
     broker.size=sizeof(broker);broker.request_host=Host;broker.request_join=Join;broker.leave=Leave;broker.get_state=State;
-    spatial.size=sizeof(spatial);spatial.player_pose=PlayerPose;
+    spatial.size=sizeof(spatial);spatial.player_pose=PlayerPose;spatial.zone_of_entity=EntityZone;
     poses.size=sizeof(poses);poses.zone_record=Record;poses.find_zone=FindZone;poses.pose_to_zone=Convert;
     actors.size=sizeof(actors);actors.spawn_npc=SpawnActor;actors.despawn=RemoveActor;
-    entities.size=sizeof(entities);entities.alive=Alive;entities.set_transform=Transform;
+    entities.size=sizeof(entities);entities.alive=Alive;entities.set_transform=Transform;entities.spawn=SpawnRule;entities.despawn=DropRule;
+    entities.find_class=FindRuleClass;
     db={{"name","Pilot"},{"join_address","127.0.0.1"},{"host_port","64091"},{"join_port","64091"},{"show_ships","1"},{"remember_passphrase","0"},{"passphrase","ignored stale synthetic secret"}};
     CHECK(load(nullptr,owner)==SCO_BAD_ARG);
-    CHECK(load(&api,owner)==SCO_OK);CHECK(commands.size()==3 && messages.size()==7 && events.size()==3);
+    CHECK(load(&api,owner)==SCO_OK);CHECK(messages.size()==7 && events.size()==3);
+    // The shortcut is optional, and still carries the documented default port.
+    CHECK(bindCalls==1 && boundChord=="ctrl+alt+m" && boundCommand=="multiplayer.rules.connect");
+    CHECK(rulesShortcut.find("default port 7777")!=std::string::npos);
     CHECK(widgetVersion==SCO_WIDGETS_VERSION_1_2 && storageVersion==SCO_STORAGE_VERSION_1_1);
     CHECK(hostSeen && joinSeen && maskSeen && !rememberSeen && passInPanel.empty());
     CHECK(StatusText().find("mode: no private session")!=std::string::npos);
@@ -731,9 +1060,9 @@ int main(int argc,char** argv) {
         UI(6,SCO_WIDGET_TEXT_INPUT,"current secret");UI(18,SCO_WIDGET_COMBO,nullptr,0);
         CHECK(passInPanel.empty() && !rememberSeen && profileIndex==0);unload();db=saved;
     }
-    Reset();widgetsPresent=false;storagePresent=false;CHECK(load(&api,owner)==SCO_OK);CHECK(!panelCallback && commands.size()==3);unload();widgetsPresent=storagePresent=true;
+    Reset();widgetsPresent=false;storagePresent=false;CHECK(load(&api,owner)==SCO_OK);CHECK(!panelCallback && commands.count("multiplayer.rules")==1);unload();widgetsPresent=storagePresent=true;
     Reset();brokerPresent=false;const unsigned priorHosts=hostCalls;
-    CHECK(load(&api,owner)==SCO_OK);CHECK(commands.size()==3 && maskSeen);UI(6,SCO_WIDGET_TEXT_INPUT,"synthetic passphrase");UI(1,SCO_WIDGET_BUTTON);CHECK(hostCalls==priorHosts);
+    CHECK(load(&api,owner)==SCO_OK);CHECK(commands.count("multiplayer.rules")==1 && maskSeen);UI(6,SCO_WIDGET_TEXT_INPUT,"synthetic passphrase");UI(1,SCO_WIDGET_BUTTON);CHECK(hostCalls==priorHosts);
     CHECK(commands.at("multiplayer.leave").fn(nullptr,0,nullptr,output,sizeof(output))==SCO_UNAVAILABLE);
     unload();Reset();brokerPresent=true;admitted=false;
     CHECK(load(&api,owner)==SCO_OK);UI(6,SCO_WIDGET_TEXT_INPUT,"synthetic passphrase");UI(1,SCO_WIDGET_BUTTON);CHECK(!networkActive);unload();
@@ -959,12 +1288,12 @@ int main(int argc,char** argv) {
         refuseNear=false;
         unload();CHECK(messages.empty() && events.empty());
     }
-    BridgeMoveWorkflow(api,load,unload);
+    RulesWorkflow(&api,load,unload);
 #if defined(_WIN32)
     FreeLibrary(module);
 #else
     dlclose(module);
 #endif
-    std::printf("multiplayer module: %u passed, %u failed (synthetic public services; rules bridge loopback; no game)\n",passed,failed);
+    std::printf("multiplayer module: %u passed, %u failed (synthetic public services and loopback IPC; no game)\n",passed,failed);
     return failed?1:0;
 }
