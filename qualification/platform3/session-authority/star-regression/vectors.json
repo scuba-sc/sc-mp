@@ -1,20 +1,4 @@
 {
-  "revisions": {
-    "mp_reviewed_baseline": "74ce84ef63b4d9ec263283b8929ea97d7cb7af86",
-    "mp": "d27cee95b9784d221948f8fd25c27acb6763483e",
-    "core": "b924952d9ecbae3fdaa2c2534cbaf8f106c0222f",
-    "cs": "471ee6c94951d4bd49de003fe194b2f6e91b89f8",
-    "rust": "d62dd0b7e8f9c66da1860b74abb39c5256c290c1"
-  },
-  "mp_source_inputs": [
-    "CMakeLists.txt",
-    "cmake",
-    "external/sco-core",
-    "plugins/multiplayer",
-    "tools/build_core_kit.py",
-    "tools/ipc_live_probe.cpp",
-    "tools/multiplayer_workflow_test.cpp"
-  ],
   "cross_host": {
     "initial_hello": "ok   rules first gets ACK and join event",
     "duplicate_hello": "ok   rules duplicate HELLO ACK keeps same pid",

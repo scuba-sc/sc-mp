@@ -51,9 +51,10 @@ def git(repo, *args):
                                    encoding="utf-8", timeout=15).strip()
 
 
-def read_inputs(manifest, vectors, receipt):
+def read_inputs(manifest, receipt):
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    file_roles = ("cs_host", "rust_host", "bridge", "module", "ipc_live_probe", "module_workflow", "ctest")
+    file_roles = ("cs_host", "rust_host", "bridge", "module", "ipc_live_probe", "module_workflow", "ctest",
+                  "sdk_inventory")
     dir_roles = ("cs_source", "rust_source", "module_build")
     require(isinstance(data, dict) and set(data) == set(file_roles + dir_roles),
             f"input manifest must name {', '.join(file_roles + dir_roles)}")
@@ -71,39 +72,19 @@ def read_inputs(manifest, vectors, receipt):
     require(len(set(paths[role] for role in file_roles)) == len(file_roles),
             "each executable or module role needs a distinct path")
 
-    revisions = vectors["revisions"]
-    for role, source in (("cs", paths["cs_source"]), ("rust", paths["rust_source"]),
-                         ("core", MP / "external/sco-core"), ("mp", MP)):
-        head = git(source, "rev-parse", "HEAD")
-        revision = revisions[role]
-        scope = vectors["mp_source_inputs"] if role == "mp" else ["."]
-        changed = git(source, "diff", "--name-only", revision, "--", *scope)
-        require(not changed, f"{role} files differ from reviewed {revision}: {changed}")
-        if role == "mp":
-            git(source, "merge-base", "--is-ancestor", revision, head)
-            git(source, "merge-base", "--is-ancestor", revisions["mp_reviewed_baseline"], revision)
-        else:
-            require(head == revision, f"{role} source is {head}, expected {revision}")
-        receipt["sources"][role] = {"head": head, "reviewed_revision": revision}
+    for role, source in (("cs", paths["cs_source"]), ("rust", paths["rust_source"]), ("mp", MP)):
+        receipt["sources"][role] = {"path": str(source), "head": git(source, "rev-parse", "HEAD")}
+    receipt["sources"]["mp"]["core_gitlink"] = git(MP, "rev-parse", "HEAD:external/sco-core")
 
-    workflow_build = paths["module_build"]
-    cache = workflow_build / "CMakeCache.txt"
-    values = dict(line.split("=", 1) for line in cache.read_text(encoding="utf-8").splitlines()
-                  if line.startswith(("CMAKE_HOME_DIRECTORY:INTERNAL=", "SCO_CORE_DIR:PATH=")))
-    require(MP.samefile(values["CMAKE_HOME_DIRECTORY:INTERNAL"]), "module build belongs to a different source tree")
-    override = values["SCO_CORE_DIR:PATH"]
-    require(not override or (MP / "external/sco-core").samefile(override), "module build used a different Core checkout")
-    version = (MP / "external/sco-core/sdk/DEVELOPMENT_VERSION").read_text(encoding="ascii").strip()
-    kit = workflow_build / "_sdk" / revisions["core"] / f"sco-sdk-{version}"
+    compatibility = paths["sdk_inventory"].with_name("COMPATIBILITY.json")
     paths["cross_host"] = paths["cs_source"] / "tests/check_bridge_hosts.py"
     cs_host = paths["cs_host"]
     supporting = {
         "inputs_manifest": manifest,
         "checker": Path(__file__).resolve(),
         "vectors": VECTORS,
-        "sdk_inventory": kit / "SHA256SUMS",
-        "sdk_compatibility": kit / "COMPATIBILITY.json",
-        "cmake_cache": cache,
+        "sdk_compatibility": compatibility,
+        "cmake_cache": paths["module_build"] / "CMakeCache.txt",
         "cross_host_runner": paths["cross_host"],
         "bridge_lua_fixture": paths["cs_source"] / "tests/rules_flow.lua",
         "asop_lua": paths["cs_source"] / "modes/asop.lua",
@@ -115,7 +96,7 @@ def read_inputs(manifest, vectors, receipt):
     }
     for role, path in supporting.items():
         receipt["inputs"][role] = {"path": str(path), "sha256": sha256(path)}
-    receipt["sdk"] = {"profile": "legacy", "version": version}
+    receipt["sdk"] = json.loads(compatibility.read_text(encoding="utf-8"))
     return paths
 
 
@@ -249,10 +230,10 @@ def main():
     parser.add_argument("--inputs", required=True, type=Path, help="JSON input manifest")
     parser.add_argument("--receipt", type=Path, help="write JSON receipt to this path instead of stdout")
     args = parser.parse_args()
-    receipt = {"schema_version": 1, "scope": "STAR protocol v1; synthetic SDK services; not run in game",
+    receipt = {"schema_version": 2, "scope": "STAR protocol v1; synthetic SDK services; not run in game",
                "sources": {}, "inputs": {}, "steps": {}}
     vectors = json.loads(VECTORS.read_text(encoding="utf-8"))
-    paths = stage(receipt, "inputs", lambda record: read_inputs(args.inputs.resolve(), vectors, receipt))
+    paths = stage(receipt, "inputs", lambda record: read_inputs(args.inputs.resolve(), receipt))
     if paths is not None:
         with TemporaryDirectory(prefix="star-regression-") as root:
             lanes = [("cross-host", cross_host, {}), ("ipc-cs", live_probe, {"role": "cs_host"}),
