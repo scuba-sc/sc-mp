@@ -30,7 +30,7 @@ def main():
         if result.returncode:
             raise RuntimeError(f"Core environment override failed:\n{result.stdout}")
         print("ok   Core environment override accepted with tests disabled")
-        kit, = (build / "_sdk").glob("*/sco-sdk-core-source-*")
+        kit, = (build / "_sdk").glob("*/*/sco-sdk-core-source-*")
         # A changed SDK CMakeLists must be rejected before it can execute.
         cmakelists = kit / "CMakeLists.txt"
         original = cmakelists.read_bytes()
@@ -60,7 +60,7 @@ def main():
         finally:
             extra.unlink()
 
-        sdk, = (p for p in (build / "_sdk").glob("*/sco-sdk-*") if p != kit)
+        sdk, = (p for p in (build / "_sdk").glob("*/*/sco-sdk-*") if p != kit)
         for relative, expected in (("include/sco_api.h", "legacy development kit extraction file changed"),
                                    ("SHA256SUMS", "legacy development kit inventory changed")):
             target = sdk / relative
@@ -93,6 +93,26 @@ def main():
         if result.returncode:
             raise RuntimeError(f"restored kit configure failed:\n{result.stdout}")
         print("ok   restored kit accepted")
+
+        # Switch the existing build to the same commit with different checkout bytes.
+        alternate = Path(temp) / "core-alternate"
+        subprocess.run(["git", "init", "-q", str(alternate)], check=True)
+        git = ["git", "-C", str(alternate)]
+        subprocess.run(git + ["fetch", "-q", "--depth=1", "--no-tags", checkout, "HEAD"], check=True)
+        original_header = (Path(checkout) / "include/sco_api.h").read_bytes()
+        alternate_eol = "lf" if b"\r\n" in original_header else "crlf"
+        attributes = alternate / ".git" / "info" / "attributes"
+        attributes.write_text(f"include/sco_api.h text eol={alternate_eol}\n", encoding="ascii")
+        subprocess.run(git + ["checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
+        result = configure((f"-DSCO_CORE_DIR={alternate}",))
+        if result.returncode:
+            raise RuntimeError(f"byte-distinct Core override refused:\n{result.stdout}")
+        alternate_sdk, = (p for p in (build / "_sdk" / sdk.parent.parent.name).glob("*/sco-sdk-*")
+                          if p.name == sdk.name and p != sdk)
+        new_header = (alternate_sdk / "include/sco_api.h").read_bytes()
+        if new_header == original_header or new_header != (alternate / "include/sco_api.h").read_bytes():
+            raise RuntimeError("different checkout bytes did not reach a distinct plugin SDK")
+        print("ok   same-commit Core override with different bytes has its own verified kit")
     return 0
 
 

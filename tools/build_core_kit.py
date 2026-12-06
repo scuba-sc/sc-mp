@@ -25,7 +25,6 @@ def build_kit(core, profile, out):
     version = (core / "sdk" / "DEVELOPMENT_VERSION").read_text(encoding="ascii").strip()
     manifest = json.loads((core / "sdk" / "components.json").read_text(encoding="utf-8"))
     name = manifest["profiles"][profile]["zip"].format(version=version)
-    destination = out / commit / name
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as scratch:
         scratch = Path(scratch)
@@ -47,6 +46,9 @@ def build_kit(core, profile, out):
                 names.add(key)
             inventory = hashlib.sha256(archive.read(f"{name}/SHA256SUMS")).hexdigest()
             compatibility = hashlib.sha256(archive.read(f"{name}/COMPATIBILITY.json")).hexdigest()
+            # The Git commit identifies the source; the inventory distinguishes emitted bytes
+            # (for example clean checkouts with different Git line-ending settings).
+            destination = out / commit / inventory / name
             if not destination.exists():
                 archive.extractall(scratch)
                 destination.parent.mkdir(parents=True, exist_ok=True)
