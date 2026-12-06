@@ -36,7 +36,7 @@ Omit `--receipt` to write JSON to stdout. A missing input, absent case, or faile
 
 ## Read the receipt
 
-- **Cross-host:** both host executables must produce the named bridge, ASOP, and pose-smoke cases in `vectors.json`; the upstream harness waits for each owned UDP bind before it sends any traffic. The vectors are authored expectations, not recordings.
+- **Cross-host:** both host executables must produce the named bridge, ASOP, and pose-smoke cases in `vectors.json`; the upstream harness waits for each owned UDP bind before it sends any traffic. The checker stops the owned process tree before removing the lane's scratch files, including after a timeout. The vectors are authored expectations, not recordings.
 - **Live IPC:** each owned freeroam process has to report an actual loopback UDP bind before the loaded module probes it. Success needs the probe's handshake confirmation and exit 0. The no-ACK socket must receive a v1 HELLO, send nothing, and produce the probe's admission timeout (probe exit 1, oracle exit 0).
 - **Loaded workflow:** CTest must discover exactly `multiplayer-module-workflow` and select the supplied executable and module. The test reports each scenario by name after the corresponding assertions pass. A positive aggregate assertion summary cannot replace a missing scenario.
 

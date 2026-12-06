@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -44,6 +45,80 @@ def run(argv, record, *, cwd, timeout, env=None):
                             stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
     record.update(process_exit=result.returncode, output=result.stdout)
     return result
+
+
+class WindowsJob:
+    def __enter__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.error = ctypes.WinError
+
+        def api(name, result, *args):
+            function = getattr(kernel, name)
+            function.restype, function.argtypes = result, args
+            return function
+
+        handle, flag, word = wintypes.HANDLE, wintypes.BOOL, wintypes.DWORD
+        create = api("CreateJobObjectW", handle, wintypes.LPVOID, wintypes.LPCWSTR)
+        self.open = api("OpenProcess", handle, word, flag, word)
+        self.close = api("CloseHandle", flag, handle)
+        self.assign = api("AssignProcessToJobObject", flag, handle, handle)
+        self.terminate = api("TerminateJobObject", flag, handle, wintypes.UINT)
+        self.job = create(None, None)
+        if not self.job:
+            raise self.error()
+        return self
+
+    def add(self, pid):
+        process = self.open(0x0100 | 0x0001, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        if not process:
+            raise self.error()
+        try:
+            if not self.assign(self.job, process):
+                raise self.error()
+        finally:
+            self.close(process)
+
+    def __exit__(self, *exc):
+        try:
+            if not self.terminate(self.job, 1):
+                raise self.error()
+        finally:
+            self.close(self.job)
+
+
+def run_harness(argv, record, *, cwd, timeout, env=None):
+    argv = [str(arg) for arg in argv]
+    command = [sys.executable, "-I", "-B", *argv]
+    record["command"] = command
+    log = cwd / "cross-host.log"
+    with log.open("wb") as out:
+        try:
+            if sys.platform == "win32":
+                # Do not let the harness spawn a host before the OS owns its tree.
+                gate = ("import runpy,sys; sys.stdin.buffer.read(1) == b'1' or sys.exit(1); "
+                        "sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')")
+                with subprocess.Popen([*command[:3], "-c", gate, *argv], cwd=cwd, env=env,
+                                      stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT) as proc:
+                    with WindowsJob() as job:
+                        job.add(proc.pid)
+                        proc.stdin.write(b"1")
+                        proc.stdin.close()
+                        record["process_exit"] = proc.wait(timeout=timeout)
+            else:
+                with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, stdout=out,
+                                      stderr=subprocess.STDOUT) as proc:
+                    try:
+                        record["process_exit"] = proc.wait(timeout=timeout)
+                    finally:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+        finally:
+            record["output"] = log.read_text(encoding="utf-8", errors="replace")
 
 
 def git(repo, *args):
@@ -119,11 +194,11 @@ def read_inputs(manifest, receipt):
 
 
 def cross_host(paths, vectors, record, scratch):
-    result = run([sys.executable, "-I", "-B", paths["cross_host"], "--cs-host", paths["cs_host"],
-                  "--rust-host", paths["rust_host"], "--bridge", paths["bridge"]], record, cwd=scratch,
-                 timeout=75, env={**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(scratch))})
-    require(result.returncode == 0, f"cross-host runner exited {result.returncode}")
-    lines = result.stdout.splitlines()
+    run_harness([paths["cross_host"], "--cs-host", paths["cs_host"],
+                 "--rust-host", paths["rust_host"], "--bridge", paths["bridge"]], record, cwd=scratch,
+                timeout=75, env={**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(scratch))})
+    require(record["process_exit"] == 0, f"cross-host runner exited {record['process_exit']}")
+    lines = record["output"].splitlines()
     headers = [i for i, line in enumerate(lines) if line.startswith("-- ") and line.endswith(": C++ consumer --")]
     roles = ("cs_host", "rust_host")
     require(len(headers) == len(roles), "cross-host runner did not exercise both named lanes")

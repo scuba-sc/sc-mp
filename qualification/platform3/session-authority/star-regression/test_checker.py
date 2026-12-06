@@ -2,7 +2,11 @@
 """Negative regressions for the STAR qualification checker."""
 
 import json
+import os
 from pathlib import Path
+import re
+import socket
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -35,6 +39,37 @@ class CheckerTests(unittest.TestCase):
             with self.assertRaisesRegex(checker.Failure, "SDK inventory"):
                 checker.verify_sdk_build({"module_build": build, "module": module},
                                          {name: {"sha256": digest} for name, digest in digests.items()})
+
+    def test_timeout_releases_the_child_hosts_udp_bind(self):
+        with TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            host = os.environ.get("STAR_TEST_CS_HOST")
+            if host:
+                config = directory / "server.toml"
+                config.write_text('[server]\nbind = "127.0.0.1"\nport = 0\n'
+                                  '[gamemode]\nscript = "freeroam"\n[master]\nurl = ""\n', encoding="utf-8")
+                command = [host, str(config)]
+                readiness = checker.READY
+            else:
+                app = ("import socket,time; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
+                       "s.bind(('127.0.0.1',0)); print(f'bound {s.getsockname()[1]}',flush=True); time.sleep(20)")
+                command = [sys.executable, "-I", "-B", "-c", app]
+                readiness = re.compile(r"^bound (\d+)$")
+            harness = directory / "harness.py"
+            harness.write_text("import subprocess\n"
+                               f"host = subprocess.Popen({command!r}, stdin=subprocess.DEVNULL)\n"
+                               "print(f'child PID: {host.pid}', flush=True)\nhost.wait()\n", encoding="utf-8")
+            record = {}
+            with self.assertRaises(subprocess.TimeoutExpired):
+                checker.run_harness([harness], record, cwd=directory, timeout=3)
+            lines = record["output"].splitlines()
+            port = next(int(match[1]) for line in lines if (match := readiness.match(line)))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as endpoint:
+                if sys.platform == "win32":
+                    endpoint.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                endpoint.bind(("127.0.0.1", port))
+            pid = next(line for line in lines if line.startswith("child PID: "))
+            print(f"timeout released loopback port {port} ({pid})")
 
 
 if __name__ == "__main__":
