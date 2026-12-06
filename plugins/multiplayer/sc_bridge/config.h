@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 // Parameters of the standalone rules-wire client. The game adapter supplies only loopback.
 #include <cstdint>

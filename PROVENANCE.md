@@ -12,6 +12,15 @@ files; that PR's CHANGELOG and `docs/features.md` hunks belong to sc-offline and
 sc-offline's own lineage and third-party notices:
 [THIRD_PARTY_NOTICES.md](https://github.com/scuba-sc/sc-offline/blob/main/THIRD_PARTY_NOTICES.md).
 
+## Rules protocol
+
+`plugins/multiplayer/sc_bridge/sc_protocol.h` originated as
+`bridge/sc_protocol.h` from scubamount/sc-server commit
+`8a006e29864f005ec59faeee811f3ada37fc1820`. The owner granted MIT for this
+shared header on 2026-12-06 so both the private host and public bridge can
+carry it. The client, its fixture, and the separate co-presence wire code
+remain GPL-3.0-only. See [the per-file records](docs/legal/provenance.json).
+
 ## Experimental bounded medium
 
 `spikes/authority-sdk/bounded_mem.h` adapts `tests/net_mem.h` from the published

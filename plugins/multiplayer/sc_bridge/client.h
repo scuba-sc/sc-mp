@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 // ScBridge: the plugin's client for sc-server protocol v1. The frame hook pumps one non-blocking
 // UDP socket connected to the configured peer. This filters the source; it is not authentication.

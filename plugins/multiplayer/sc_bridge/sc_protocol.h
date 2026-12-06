@@ -1,3 +1,5 @@
+// Copyright (c) 2026 the sc-server contributors
+// SPDX-License-Identifier: MIT
 #pragma once
 // sc-mp bridge <-> sc-server wire protocol v1. Plain bytes, little-endian, no dependencies.
 // [u8 kind][u16 len][payload]; kinds match src/ScServer/Protocol.cs and are pinned by

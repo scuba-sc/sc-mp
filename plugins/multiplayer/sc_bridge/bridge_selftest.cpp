@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Live protocol v1 checks. Use --rules-fixture for the two-client rules scenario.
 // Build from this directory: clang++ -std=c++20 -O2 -o bridge_selftest bridge_selftest.cpp client.cpp -lws2_32
 #include "client.h"
