@@ -36,7 +36,7 @@ Omit `--receipt` to write JSON to stdout. A missing input, absent case, or faile
 
 - **Cross-host:** both host executables must produce the named bridge, ASOP, and pose-smoke cases in `vectors.json`; the upstream harness waits for each owned UDP bind before it sends any traffic. The vectors are authored expectations, not recordings.
 - **Live IPC:** each owned freeroam process has to report an actual loopback UDP bind before the loaded module probes it. Success needs the probe's handshake confirmation and exit 0. The no-ACK socket must receive a v1 HELLO, send nothing, and produce the probe's admission timeout (probe exit 1, oracle exit 0).
-- **Loaded workflow:** CTest must discover exactly `multiplayer-module-workflow` and select the supplied executable and module. The receipt names the scenarios the workflow is expected to cover and preserves its checked assertion summary; the workflow does not emit individual success lines for each assertion.
+- **Loaded workflow:** CTest must discover exactly `multiplayer-module-workflow` and select the supplied executable and module. The test reports each scenario by name after the corresponding assertions pass. A positive aggregate assertion summary cannot replace a missing scenario.
 
 Keep this receipt separate from historical STAR receipts and later candidate ABI 2 evidence. P3-MP-010 through P3-MP-012 can reuse the named expectations and input identities, not the headless pass as an ABI 2 gate.
 
@@ -47,3 +47,4 @@ Keep this receipt separate from historical STAR receipts and later candidate ABI
 | `../check_star_regressions.py` | sc-mp P3-MP-003 checker adapted from the owner's STAR headless loopback runner; invokes the existing host harness without copying it | GPL-3.0-only |
 | `vectors.json` | Authored expectations from the reviewed sc-mp bridge and loaded-module checks and the C# host harness | GPL-3.0-only |
 | `README.md` | Original P3-MP-003 operator and evidence-scope notes | GPL-3.0-only |
+| `test_checker.py` | Authored negative regressions for the qualification checker | GPL-3.0-only |

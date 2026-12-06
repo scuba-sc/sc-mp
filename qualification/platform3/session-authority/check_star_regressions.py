@@ -190,6 +190,14 @@ def no_ack(paths, vectors, record, scratch):
             "silent endpoint did not demonstrate the expected admission timeout")
 
 
+def workflow_cases(lines, spec, record):
+    pattern = re.compile(r"[0-9]+: STAR workflow PASS: (.+)")
+    observed = [match[1] for line in lines if (match := pattern.fullmatch(line))]
+    record["cases"] = {name: observed.count(name) == 1 for name in spec["cases"]}
+    missing = [name for name, passed in record["cases"].items() if not passed]
+    require(not missing, "missing or duplicate loaded-module workflow cases: " + ", ".join(missing))
+
+
 def module_workflow(paths, vectors, record, scratch):
     spec = vectors["module_workflow"]
     argv = [paths["ctest"], "--test-dir", paths["module_build"], "-C", "Release",
@@ -207,8 +215,8 @@ def module_workflow(paths, vectors, record, scratch):
     lines = result.stdout.splitlines()
     summary = next((line for line in lines if re.fullmatch(spec["summary"], line)), None)
     require(result.returncode == 0 and summary, "loaded-module workflow did not report passed assertions")
-    record["cases"] = spec["cases"]
     record["assertion_summary"] = summary
+    workflow_cases(lines, spec, record)
 
 
 def stage(receipt, name, task, *args, **kwargs):
