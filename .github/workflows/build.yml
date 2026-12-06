@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, agent/sc-server-bridge-20261203, agent/sc-mp-fold-recovery]
   workflow_dispatch:
 
 permissions:
