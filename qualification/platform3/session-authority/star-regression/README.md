@@ -19,7 +19,7 @@ Write a JSON manifest. Paths are relative to the manifest or absolute; these are
   "ipc_live_probe": "build/mp/plugins/multiplayer/Release/ipc-live-probe.exe",
   "module_workflow": "build/mp/plugins/multiplayer/Release/multiplayer-module-test.exe",
   "ctest": "tools/cmake/bin/ctest.exe",
-  "sdk_inventory": "build/mp/_sdk/core-revision/sdk-kit/SHA256SUMS",
+  "sdk_inventory": "build/mp/_sdk/core-revision/inventory-digest/sdk-kit/SHA256SUMS",
   "cs_source": "source/sc-server",
   "rust_source": "source/sc-server-rs",
   "module_build": "build/mp"
