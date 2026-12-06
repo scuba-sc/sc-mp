@@ -8,7 +8,7 @@ Use Python 3.11+, Git, and CTest. Build the C# and Rust hosts from separate sour
 
 The original replay used sc-mp `d27cee95`, which includes reviewed baseline `74ce84ef`. To run a fresh build, initialize `external/sco-core` and configure sc-mp with `-DSC_MP_BUILD_RELAY=OFF -DSC_MP_BUILD_TESTS=ON -DSCO_BRIDGE_SELFTEST=ON`. Build the Release targets `sc-offline-multiplayer`, `sc-bridge-selftest`, `ipc-live-probe`, and `multiplayer-module-test`. Supply the `SHA256SUMS` from the extracted SDK used by that build; keep its `COMPATIBILITY.json` beside it. Keep build outputs, manifests and receipts outside the source trees. The checker does not build, fetch, or download anything.
 
-Use a fresh CMake build tree so all four targets emit their Release post-build stamps. The checker matches each exact artifact path and SHA-256 to its stamp and requires the supplied SDK inventory, compatibility metadata, and CMake cache hashes to agree. Do not move the binaries or edit the configured build tree between building and checking. These local build records establish consistency, not signed provenance.
+Use a fresh CMake build tree so all four targets emit their Release post-build stamps. The checker matches each exact artifact path and SHA-256 to its stamp and requires agreement with the SDK inventory, compatibility metadata, CMake cache, and sc-mp checkout. The build and replay must agree on sc-mp's Git HEAD, dirty flag, and fingerprint of its Git-visible working-tree changes, including nonignored untracked files. A newer checkout can qualify after rebuilding; it cannot borrow a previous checkout's artifacts. These local build records establish consistency, not signed provenance.
 
 Write a JSON manifest. Paths are relative to the manifest or absolute; these are example paths, not defaults:
 
@@ -51,3 +51,4 @@ Keep this receipt separate from historical STAR receipts and later candidate ABI
 | `README.md` | Original P3-MP-003 operator and evidence-scope notes | GPL-3.0-only |
 | `test_checker.py` | Authored negative regressions for the qualification checker | GPL-3.0-only |
 | `record_sdk_build.cmake` | Authored post-build stamp for the four sc-mp qualification inputs | GPL-3.0-only |
+| `source_identity.py` | Authored shared checkout fingerprint used by the build stamps and checker | GPL-3.0-only |
