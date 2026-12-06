@@ -62,7 +62,13 @@ try {
         $lock.Dispose()
     }
 
-    $firstStageOutput = Invoke-Stage $stageScript $sourceExecutable $stageDirectory
+    Push-Location -LiteralPath $testRoot
+    try {
+        $firstStageOutput = Invoke-Stage $stageScript '.\built\sco-relay.exe' '.\selected'
+    }
+    finally {
+        Pop-Location
+    }
     $actualExecutable = [IO.File]::ReadAllText($stagedExecutable)
     $actualConfig = [IO.File]::ReadAllText($stagedConfig)
     Assert-Equal 'synthetic relay build v1' $actualExecutable 'First stage did not copy the selected executable.'

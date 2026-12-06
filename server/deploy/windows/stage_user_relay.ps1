@@ -69,7 +69,7 @@ function Remove-TemporaryFile([string]$Path) {
     }
 }
 
-$source = Assert-RegularFile ([IO.Path]::GetFullPath($RelayExecutable)) 'The relay executable'
+$source = Assert-RegularFile $RelayExecutable 'The relay executable'
 if ([IO.Path]::GetExtension($source.FullName) -ine '.exe') {
     throw 'The selected relay executable must have the .exe extension.'
 }

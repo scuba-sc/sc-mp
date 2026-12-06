@@ -17,10 +17,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <memory>
 #include <signal.h>
 #include <string>
+#include <string_view>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -92,12 +92,20 @@ void PrintConfigCheckSummary(const sco::relay::Settings& settings) {
 
 }  // namespace
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+    using Argument = std::wstring_view;
+    constexpr auto shortHelp = L"-h", help = L"--help", checkConfig = L"--check-config";
+#else
 int main(int argc, char** argv) {
-    if (argc == 2 && (std::strcmp(argv[1], "-h") == 0 || std::strcmp(argv[1], "--help") == 0)) {
+    using Argument = std::string_view;
+    constexpr auto shortHelp = "-h", help = "--help", checkConfig = "--check-config";
+#endif
+    if (argc == 2 && (Argument(argv[1]) == shortHelp || Argument(argv[1]) == help)) {
         PrintUsage(stdout);
         return 0;
     }
-    if (argc > 1 && std::strcmp(argv[1], "--check-config") == 0) {
+    if (argc > 1 && Argument(argv[1]) == checkConfig) {
         if (argc != 3) {
             PrintUsage(stderr);
             return 2;
@@ -116,7 +124,7 @@ int main(int argc, char** argv) {
     }
     if (argc != 2
 #ifdef _WIN32
-        && !(argc == 4 && std::strcmp(argv[2], "--stop-event") == 0)
+        && !(argc == 4 && Argument(argv[2]) == L"--stop-event")
 #endif
     ) {
         PrintUsage(stderr);
@@ -125,12 +133,14 @@ int main(int argc, char** argv) {
 
     sco::relay::Settings settings;
     std::string why;
-    if (!sco::relay::LoadConfig(argv[1], &settings, &why)) {
+    const std::filesystem::path configPath(argv[1]);
+    if (!sco::relay::LoadConfig(configPath, &settings, &why)) {
         std::fprintf(stderr, "sco-relay: %s\n", why.c_str());
         return 1;
     }
     sco::relay::Logger log(settings.logLevel, sco::relay::StderrSink());
-    log.Log(LogLevel::Info, "starting with the settings in %s", argv[1]);
+    log.Log(LogLevel::Info, "starting with the settings in %s",
+            reinterpret_cast<const char*>(configPath.u8string().c_str()));
 
     // Bind first, so a port that is taken is reported before anything else is set up.
     std::unique_ptr<sco::relay::UdpSocket> socket = sco::relay::UdpSocket::Open(settings.port, false, &why);
@@ -153,7 +163,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     // A named local event lets an operator/service wrapper stop the process
     // without console injection. Existing events are opened, never replaced.
-    g_stopEvent = argc == 4 ? OpenEventA(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, argv[3]) :
+    g_stopEvent = argc == 4 ? OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, argv[3]) :
                              CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) { log.Log(LogLevel::Error, "cannot open stop event"); return 1; }
 #endif
