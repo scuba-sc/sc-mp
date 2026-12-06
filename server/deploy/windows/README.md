@@ -60,7 +60,8 @@ to replace an existing `sco-relay.exe`; without that switch, the script refuses
 before changing files. Confirm that the existing executable is the relay you
 intend to update. The script leaves an existing `sco-relay.conf` byte-for-byte
 untouched and replaces only `sco-relay.exe`. It stages temporary files beside
-the destination so replacement stays on the same volume. A locked destination
+the destination so replacement stays on the same volume. An overlapping
+staging operation in the same directory must finish before you can retry. A locked
 executable or a filesystem that cannot replace it causes the update to fail;
 it does not fall back to truncating the existing executable. If first-time
 staging fails after creating the example config, the script removes that newly

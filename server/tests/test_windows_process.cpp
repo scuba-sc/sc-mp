@@ -116,7 +116,8 @@ int wmain(int argc,wchar_t** argv) {
     int reservedLength=sizeof reservedAddress;assert(getsockname(reserved,reinterpret_cast<sockaddr*>(&reservedAddress),&reservedLength)==0);
     const auto port=ntohs(reservedAddress.sin_port);
     const auto root=std::filesystem::temp_directory_path()/("sc-mp-process-"+std::to_string(GetCurrentProcessId()));
-    std::filesystem::create_directories(root);const auto config=root/"relay.conf";
+    // Outside the usual Windows ANSI code pages; use the same config for both CLI paths.
+    std::filesystem::create_directories(root);const auto config=root/L"relay-\U0001F680.conf";
     {std::ofstream f(config);f<<"passphrase = local proof passphrase\nmax_players = 2\nport = "<<port<<"\n";}
     const std::wstring executable(argv[1]);
     const CommandResult preflight=RunCommand(executable,L"--check-config \""+config.wstring()+L"\"",root);

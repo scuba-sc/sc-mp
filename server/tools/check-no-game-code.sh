@@ -354,7 +354,7 @@ is_allowed_system_header() {   # <source basename> <header name>
     esac
     case "$2" in
         algorithm|array|atomic|cerrno|chrono|cmath|csignal|cstdarg|cstddef|cstdint|cstdio|cstdlib|cstring|ctime) return 0 ;;
-        functional|initializer_list|iterator|limits|map|memory|optional|set|string|string_view|type_traits|utility|vector) return 0 ;;
+        filesystem|functional|initializer_list|iterator|limits|map|memory|optional|set|string|string_view|type_traits|utility|vector) return 0 ;;
         arpa/inet.h|fcntl.h|netinet/in.h|poll.h|signal.h|sys/socket.h|sys/types.h|time.h|unistd.h) return 0 ;;
     esac
     return 1

@@ -93,18 +93,19 @@ static void WireTests()
             && !DecodeStates(fv, nullptr));
     }
 
-    // Entity frames: the golden EntitySpawn from the server must decode to the same values.
+    // Authored wire fixture: no game class or game data is required.
     {
-        std::vector<uint8_t> payload; sc::wire::PutEntitySpawn(payload, 42, 1.5, 2.5, 3.5, "rsi_aurora_mk2");
+        constexpr char fixtureClass[] = "fixture_prop";
+        std::vector<uint8_t> payload; sc::wire::PutEntitySpawn(payload, 42, 1.5, 2.5, 3.5, fixtureClass);
         auto f = sc::wire::Frame(sc::wire::Kind::EntitySpawn, payload.data(), payload.size());
         sc::wire::FrameView fv{};
         const bool decoded = sc::wire::Decode(f.data(), f.size(), fv) && fv.kind == sc::wire::Kind::EntitySpawn;
-        ok("entity spawn frame decodes", decoded && fv.len == 32 + 14);
+        ok("entity spawn frame decodes", decoded && fv.len == 32 + sizeof(fixtureClass) - 1);
         ok("entity spawn id", decoded && sc::wire::GetU64(fv.payload) == 42);
         double got[3]{};
         for (int k = 0; k < 3; ++k) { uint64_t u = sc::wire::GetU64(fv.payload + 8 + 8 * k); std::memcpy(&got[k], &u, 8); }
         ok("entity spawn position", decoded && got[0] == 1.5 && got[1] == 2.5 && got[2] == 3.5);
-        ok("entity spawn class", decoded && std::string((const char*)fv.payload + 32, fv.len - 32) == "rsi_aurora_mk2");
+        ok("entity spawn class", decoded && std::string((const char*)fv.payload + 32, fv.len - 32) == fixtureClass);
         // a truncated entity frame is rejected, not misread
         sc::wire::FrameView short_fv{};
         ok("entity spawn short frame ignored", sc::wire::Decode(f.data(), 20, short_fv) == false);

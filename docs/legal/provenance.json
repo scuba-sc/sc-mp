@@ -16,7 +16,7 @@
     "server/tests/test_windows_loopback.cpp": {"source": "sc-mp PR #26, d5f5d53", "license": "GPL-3.0-only"},
     "server/tests/test_windows_user_stage.ps1": {"source": "sc-mp PR #23, 3839e62", "license": "GPL-3.0-only"},
     "tools/check_plugin_manifest.cmake": {"source": "sc-mp PR #22, 0e84595", "license": "GPL-3.0-only"},
-    "tools/ipc_live_probe.cpp": {"source": "Owner-approved sc-mp rules development from bridge head 6b353c2", "license": "GPL-3.0-only"},
+    "tools/ipc_live_probe.cpp": {"source": "Owner-authorized sc-mp rules development, recovered snapshot dfcfcc2d71612959ba159e9a38b09b1a3c3ab75e; publicly carried by sc-mp commit 50fbb1e02c2affd12ebf225cea454d8bf37ae067", "license": "GPL-3.0-only"},
     "tools/test_manifest_install_safety.py": {"source": "sc-mp PR #22, 0e84595", "license": "GPL-3.0-only"},
     "plugins/multiplayer/sc_bridge/README.md": {"source": "sc-mp PR #29", "license": "GPL-3.0-only"},
     "plugins/multiplayer/sc_bridge/bridge_selftest.cpp": {"source": "sc-mp PR #29", "license": "GPL-3.0-only"},
