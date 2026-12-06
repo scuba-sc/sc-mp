@@ -172,7 +172,8 @@ def main():
                           "-DCMAKE_C_COMPILER=" + cc, "-DCMAKE_CXX_COMPILER=" + cxx,
                           "-DCMAKE_C_FLAGS=" + flags, "-DCMAKE_CXX_FLAGS=" + flags,
                           "-DCMAKE_EXE_LINKER_FLAGS=" + flags,
-                          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DSDK_ROOT=" + str(kit)])
+                          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DSDK_ROOT=" + str(kit),
+                          "-DSDK_INVENTORY_SHA256=" + INVENTORY])
         run("build", [cmake, "--build", str(out / "build"), "--target", "host-context", "--parallel", "4"])
         ctest = str(Path(cmake).with_name("ctest"))
         run("ctest", [ctest, "--test-dir", str(out / "build"), "--output-on-failure",

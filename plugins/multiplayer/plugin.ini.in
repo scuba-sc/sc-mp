@@ -3,6 +3,6 @@ id = multiplayer
 name = Private multiplayer co-presence
 version = 1.0.0
 author = sc-offline
-api = 1.1
+api = @SC_MP_PLUGIN_ABI@
 kind = native
 entry = @SC_MP_PLUGIN_ENTRY@

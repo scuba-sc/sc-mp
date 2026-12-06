@@ -16,8 +16,9 @@ create the Linux installer’s service account or systemd service.
 sudo sh server/deploy/install.sh
 ```
 
-Run it from your own copy of this repository (a clone or an unpacked archive) on the machine that will host the relay. It
-needs root, because it makes an account, writes `/etc` and `/usr/local/bin`, and sets up a service.
+Run it from a trusted sc-mp Git checkout on the machine that will host the relay. As the checkout owner,
+run `git submodule update --init` before starting; a source archive has no recorded Core gitlink. The
+installer needs root to create the account, write `/etc` and `/usr/local/bin`, and set up the service.
 
 The installer uses a dedicated `sco-relay` user and group. If either already exists, it requires a non-root UID, that
 group's GID as the primary group, a non-login shell, `/nonexistent` home, no supplementary groups, and no other account or
@@ -38,8 +39,8 @@ which port to open and the command for starting the relay again later, it runs t
 `sco-relay` account. It does not return. Press Ctrl+C, or send it SIGTERM, to stop the relay; it tells the players and exits 0.
 
 **A safeguard, not a defence.** Root runs cmake and the compiler on the tree, so the installer never builds the tree you ran
-it from. It copies the tree (without `.git` and build folders) into a new folder under `/var/tmp` that it makes for this run
-(owned by root, closed to everyone else, removed when the installer ends), keeping owners and modes, and checks the copy.
+it from. It copies the tree without `.git`, the Core working tree or build folders into a fresh
+root-owned directory under `/var/tmp`, keeping owners and modes, and checks the copy.
 It builds only the copy. The check refuses, and changes nothing:
 
 - a symbolic link, or anything that is neither a regular file nor a folder (the repository has none, and the build would follow
@@ -119,16 +120,12 @@ guarantee.
    These shape checks cannot certify arbitrary sudoers/polkit rules, ACLs or previous use
    of a UID: run only on a host whose root-controlled authorization policy you trust.
 2. **Copies and checks the tree** (above), so that what is checked is what is built.
-3. **Checks the tools.** The build needs cmake 3.20 or newer, a C++20 compiler (`g++`), `make`, and the CA certificates
-   (so that cmake can check the certificate of its download; it looks for the bundle where Debian, Ubuntu, Alpine, Fedora,
-   RHEL, openSUSE and SLES keep it). On Debian and Ubuntu it installs what is missing with `apt-get`. On any other
-   distribution it names what is missing and stops without changing anything; install those with your package manager and
-   run it again.
-4. **Builds only the relay** from the copy, with cmake's Unix Makefiles generator, in the new folder (every run builds from
-   scratch; a few minutes). No tests and no plugin are built. The build downloads the sco-core SDK files that
-   [cmake/ScoSdk.cmake](../../cmake/ScoSdk.cmake) and [cmake/ScoCoreSource.cmake](../../cmake/ScoCoreSource.cmake) pin, and
-   refuses them unless their SHA-256 matches the one kept in this repository. That download and `apt-get` are the only
-   network use; the relay itself opens one UDP port and makes no other connection.
+3. **Checks the tools.** CMake 3.20+, a C++20 compiler (`g++`), Make, Git and Python 3
+   are required. On Debian and Ubuntu it installs missing tools with `apt-get`; other
+   distributions report missing tools and stop.
+4. **Builds only the relay** from the checked copy with Unix Makefiles. The installer
+   fetches the exact Core gitlink from the initialized local submodule into its private
+   build directory and packages the source kit there. No release assets are downloaded.
 5. **Installs** the program, the account and the config (the table below).
 6. **Tells you** where the passphrase is, which UDP port to open, and who can join. It never prints the passphrase.
 7. **Runs it.** With systemd running, it enables the service so that it comes back after a reboot, and starts it (a second

@@ -18,9 +18,9 @@
 # who already controls your copy: root builds and runs what is in it, so run it only from a copy you trust. What it
 # checks is said where it happens below, and in server/deploy/README.md.
 #
-# Network use: the package manager, only when a build tool is missing and only on Debian and Ubuntu; and the build's
-# one download, the pinned SDK files that cmake/ScoSdk.cmake and cmake/ScoCoreSource.cmake fetch and check against a
-# SHA-256 kept in this repository. The relay itself opens one UDP port and nothing else. The firewall is not touched.
+# Network use: the package manager, only when a build tool is missing and only on Debian and Ubuntu.
+# Core kits are generated from the initialized local submodule's recorded commit, not downloaded.
+# The relay itself opens one UDP port and nothing else. The firewall is not touched.
 # server/deploy/README.md describes every step and what to open for your players.
 set -eu
 
@@ -56,7 +56,7 @@ trap 'exit 1' HUP INT TERM
 [ "$(uname -s)" = Linux ] || die "this installer is for Linux. On Windows, build the relay and start it by hand (server/README.md, 'Run')."
 [ "$(id -u)" -eq 0 ] || die "run it as root: sudo sh server/deploy/install.sh"
 if [ ! -f "$root/CMakeLists.txt" ] || [ ! -f "$root/server/main.cpp" ] || [ ! -f "$root/server/sco-relay.example.conf" ] || [ ! -f "$here/sco-relay.service" ]; then
-    die "run it from a copy of the sc-mp repository (a clone or an unpacked archive): sudo sh server/deploy/install.sh"
+    die "run it from a trusted sc-mp Git checkout: sudo sh server/deploy/install.sh"
 fi
 command -v tar > /dev/null 2>&1 || die "tar is needed to copy the source tree"
 
@@ -246,7 +246,8 @@ lock_held=yes
 build_dir=$(mktemp -d /var/tmp/sco-relay-build.XXXXXX) || die "cannot make a build folder under /var/tmp"
 src=$build_dir/src
 mkdir "$src"
-tar -C "$root" --anchored --exclude=./.git --exclude=./build --exclude='./build-*' -cf "$build_dir/tree.tar" . \
+tar -C "$root" --anchored --exclude=./.git --exclude=./external/sco-core \
+    --exclude=./build --exclude='./build-*' -cf "$build_dir/tree.tar" . \
     || die "cannot copy the source tree"
 tar -C "$src" --same-owner -xpf "$build_dir/tree.tar" || die "cannot unpack the copy of the source tree"
 rm -f "$build_dir/tree.tar"
@@ -354,21 +355,15 @@ example=$src/server/sco-relay.example.conf
 unit_source=$src/server/deploy/sco-relay.service
 
 # ---- build tools -------------------------------------------------------------------------------------------------
-# The build needs cmake, a C++20 compiler, make, and the CA certificates so that cmake can check the TLS certificate of
-# its one download. On Debian and Ubuntu what is missing is installed; anywhere else it is named and nothing is changed.
+# The build uses CMake, a C++20 compiler, make, Git and Python. On Debian and Ubuntu
+# what is missing is installed; anywhere else it is named and nothing is changed.
 
 missing=""
 command -v cmake > /dev/null 2>&1 || missing="$missing cmake"
 command -v g++ > /dev/null 2>&1 || missing="$missing g++"
 command -v make > /dev/null 2>&1 || missing="$missing make"
-# The certificate bundle sits in a different place on each family of distributions: Debian, Ubuntu and Alpine; Fedora, RHEL
-# and CentOS; openSUSE and SLES; the extracted bundle of newer Fedora and RHEL.
-have_certificates=""
-for bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem \
-              /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do
-    if [ -s "$bundle" ]; then have_certificates=yes; break; fi
-done
-[ -n "$have_certificates" ] || missing="$missing ca-certificates"
+command -v git > /dev/null 2>&1 || missing="$missing git"
+command -v python3 > /dev/null 2>&1 || missing="$missing python3"
 
 if [ -n "$missing" ]; then
     if command -v apt-get > /dev/null 2>&1; then
@@ -379,10 +374,10 @@ if [ -n "$missing" ]; then
         # shellcheck disable=SC2086
         apt-get install -y -q --no-install-recommends $missing || die "apt-get could not install:$missing"
     else
-        die "build tools are missing:$missing. Install cmake 3.20 or newer, a C++20 compiler (g++), make and the CA certificates with your package manager (the names above are the Debian ones), then run this again."
+        die "build tools are missing:$missing. Install cmake 3.20 or newer, a C++20 compiler (g++), make, Git and Python 3, then run again."
     fi
 fi
-for tool in cmake g++ make; do
+for tool in cmake g++ make git python3; do
     command -v "$tool" > /dev/null 2>&1 || die "$tool is still missing after the install step"
 done
 
@@ -397,10 +392,28 @@ fi
 # Only the relay is built, from the copy: no tests, no plugin. The Unix Makefiles generator is named on purpose: the
 # no-game-code check (server/README.md, 'The sco-core boundary') reads the link line that only Makefile generators write.
 
+# Recreate just the recorded Core commit from the trusted local submodule. Do not
+# build from its mutable working tree or copy its Git configuration into the build.
+core_rel=external/sco-core
+core_source=$root/$core_rel
+core_copy=$src/$core_rel
+core_commit=$(git -C "$root" rev-parse --verify "HEAD:$core_rel") ||
+    die "cannot read the Core gitlink; run the installer from a committed sc-mp checkout"
+[ -f "$core_source/sdk/package.py" ] ||
+    die "initialize the Core submodule as the checkout owner with git submodule update --init"
+mkdir -p "$core_copy"
+git -C "$core_copy" init -q
+git -C "$core_copy" fetch -q --no-tags --depth=1 "$core_source" HEAD ||
+    die "cannot read the local Core submodule"
+[ "$(git -C "$core_copy" rev-parse FETCH_HEAD)" = "$core_commit" ] ||
+    die "Core's checked-out commit differs from the recorded gitlink; run git submodule update"
+git -C "$core_copy" checkout -q --detach "$core_commit"
+
 threads=$(nproc 2> /dev/null || echo 1)
 [ "$threads" -le 4 ] || threads=4          # a small server has little memory; four compilers at once is plenty
-say "building the relay in $build_dir, which is removed afterwards (every run builds from scratch; the first part downloads the pinned SDK files; a few minutes)"
-cmake -S "$src" -B "$build_dir/out" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DSC_MP_BUILD_TESTS=OFF
+say "building the relay and its SDK source kit in $build_dir, which is removed afterwards"
+cmake -S "$src" -B "$build_dir/out" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+    -DSC_MP_BUILD_TESTS=OFF "-DSCO_CORE_DIR=$core_copy"
 cmake --build "$build_dir/out" --target sco-relay --parallel "$threads"
 [ -x "$build_dir/out/server/sco-relay" ] || die "the build finished, but $build_dir/out/server/sco-relay is not there"
 

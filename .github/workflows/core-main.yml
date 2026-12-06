@@ -1,0 +1,15 @@
+name: core-main
+
+on:
+  schedule:
+    - cron: '29 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-main:
+    uses: ./.github/workflows/build.yml
+    with:
+      core_main: true

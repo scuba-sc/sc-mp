@@ -2,9 +2,10 @@
 
 Extracted from scubamount/sc-offline v0.7.8 (commit `4db58d237c5f77ef6b017c135a91970ae7806838`),
 paths `plugins/multiplayer/` and `tools/multiplayer_workflow_test.cpp`, unchanged. GPL-3.0-only, as
-in sc-offline. Consumes the immutable sco-core SDK 2.4.0 release (`sdk-v2.4.0`,
-source commit `6106fa3639cbcc28f78a1ded8de2707de019f4d3`), public headers only; the relay server builds from that
-release's `core-source` kit.
+in sc-offline. The `external/sco-core` gitlink records the Core source commit used for
+development. The plugin uses the generated public headers; the relay uses only the network
+portion of the `core-source` development kit. Core-produced packages carry their own
+inventory, compatibility metadata and provenance. Local overrides are reported at configure time.
 
 The `relay-import` branch adds sc-offline PR #133 (commit `97b0b7a`), restricted to the module's own
 files; that PR's CHANGELOG and `docs/features.md` hunks belong to sc-offline and were left out.

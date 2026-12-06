@@ -44,7 +44,7 @@ elif name == 'mktemp':
         os.close(fd)
         print(path)
 elif name == 'mkdir':
-    confined(args[-1]).mkdir()
+    confined(args[-1]).mkdir(parents='-p' in args)
 elif name == 'rmdir':
     confined(args[-1]).rmdir()
 elif name == 'tar':
@@ -53,7 +53,8 @@ elif name == 'tar':
         confined(args[args.index('-cf') + 1]).touch()
     else:
         dest = confined(args[args.index('-C') + 1])
-        shutil.copytree(base / 'source', dest, dirs_exist_ok=True)
+        shutil.copytree(base / 'source', dest, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('.git', 'external'))
 elif name == 'stat':
     p = confined(args[-1])
     print('0:' + str(p.stat().st_nlink) + ':' + format(p.stat().st_mode & 0o777, 'o'))
@@ -70,9 +71,32 @@ elif name == 'rm':
         p = confined(arg)
         if p.is_dir(): shutil.rmtree(p)
         else: p.unlink(missing_ok=True)
+elif name == 'git':
+    log()
+    where = confined(args[1])
+    assert args[0] == '-C'
+    if args[2:] == ['rev-parse', '--verify', 'HEAD:external/sco-core']:
+        assert where == base / 'source'
+        print('1' * 40)
+    elif args[2:3] == ['init']:
+        assert where.is_relative_to(base / 'var/tmp')
+    elif args[2:3] == ['fetch']:
+        assert where.is_relative_to(base / 'var/tmp')
+        assert confined(args[-2]) == base / 'source/external/sco-core' and args[-1] == 'HEAD'
+    elif args[2:] == ['rev-parse', 'FETCH_HEAD']:
+        print('2' * 40 if data.get('wrong_core_commit') else '1' * 40)
+    elif args[2:5] == ['checkout', '-q', '--detach']:
+        assert args[-1] == '1' * 40
+    else:
+        raise AssertionError(args)
+elif name == 'python3':
+    raise AssertionError('the fake CMake does not invoke Python')
 elif name == 'cmake':
     log()
     if args == ['--version']: print('cmake version 3.25.1')
+    if '-S' in args:
+        src = confined(args[args.index('-S') + 1])
+        assert f'-DSCO_CORE_DIR={src / "external/sco-core"}' in args
     if '--build' in args:
         if data.get('block_build'):
             import time
@@ -159,6 +183,9 @@ class FullInstaller(IdentitySandbox):
                          'server/deploy/sco-relay.service', 'server/deploy/install_guard.sh'):
             origin = INSTALLER.parents[2] / relative
             shutil.copyfile(origin, self.source / relative)
+        core = self.source / 'external' / 'sco-core' / 'sdk'
+        core.mkdir(parents=True)
+        (core / 'package.py').touch()
         # Relocate literal filesystem accesses, retaining the real shell flow.
         script = relocate_paths(INSTALLER.read_text(), self.base,
                                 ('/etc', '/usr/local', '/usr/lib/userdb', '/run', '/var/tmp'))
@@ -170,6 +197,8 @@ class FullInstaller(IdentitySandbox):
         self.data['read_tools']['grep'] = shutil.which('grep')
         # Replace only the mutation trap/read tools; preserve identity fakes.
         prefix = STUB[:STUB.index("elif name == 'stat'")]
+        for tool in ('git', 'python3'):
+            (self.bin / tool).touch()
         for stub in self.bin.iterdir():
             stub.write_text('#!' + sys.executable + '\nimport shutil\n' + prefix + 'else:\n' +
                             ''.join('    ' + line + '\n' for line in FULL.splitlines()))
@@ -195,6 +224,13 @@ class FullInstaller(IdentitySandbox):
             process.communicate()
             raise
         return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+
+    def test_core_commit_must_match_gitlink_before_cmake(self):
+        self.data['wrong_core_commit'] = True
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("differs from the recorded gitlink", result.stderr)
+        self.assertNotIn('cmake -S', self.log.read_text())
 
     def test_config_hardlink_refused_before_mutation(self):
         directory = self.base / 'etc/sco-relay'

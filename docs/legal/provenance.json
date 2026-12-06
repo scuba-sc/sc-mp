@@ -1,6 +1,12 @@
 {
   "schema_version": 1,
   "files": {
+    ".github/workflows/core-main.yml": {"source": "sc-mp source-build integration", "license": "GPL-3.0-only"},
+    ".gitmodules": {"source": "sc-mp source-build integration", "license": "GPL-3.0-only"},
+    "docs/adr/0003-core-from-source.md": {"source": "sc-mp source-build decision", "license": "GPL-3.0-only"},
+    "external/sco-core": {"source": "https://github.com/scuba-sc/sco-core", "revision": "external/sco-core Git link", "license": "upstream per-file provenance and licenses; kernel GPL-3.0-only"},
+    "tools/build_core_kit.py": {"source": "sc-mp source-build integration", "license": "GPL-3.0-only"},
+    "tools/update_core.py": {"source": "sc-mp source-build integration", "license": "GPL-3.0-only"},
     "docs/legal/provenance.json": {"source": "sc-mp provenance inventory", "license": "GPL-3.0-only"},
     "LICENSES/MIT.txt": {"source": "SPDX MIT license text as carried in sco-core LICENSES/MIT.txt", "license": "MIT"},
     "plugins/multiplayer/plugin.ini.in": {"source": "sc-mp PR #22, 0e84595", "license": "GPL-3.0-only"},
