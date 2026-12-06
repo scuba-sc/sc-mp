@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Actual independently loaded module, synthetic public services only. No sockets,
-// game, private host API or authentic EAC/admission evidence.
+// Actual independently loaded module and synthetic public services. Only the rules bridge test
+// uses a real loopback socket; no game, private host API or authentic EAC/admission evidence.
 #include <sco_api.h>
 #include <sco_net.h>
 #include <sco_storage.h>
@@ -10,6 +10,7 @@
 #include <sc_game_spatial.h>
 #include <sc_entities.h>
 #include <sc_actors.h>
+#include <sc_spawn.h>
 #include "../plugins/multiplayer/multiplayer_wire.h"
 #include "../plugins/multiplayer/relay_wire.h"
 #include <cstdio>
@@ -22,8 +23,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../plugins/multiplayer/sc_bridge/client.h"
 #if defined(_WIN32)
-#define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
@@ -177,11 +178,29 @@ int FindZone(const char* name,sc_game_zone* out) { return !std::strcmp(name,"Syn
 int Convert(uint64_t,uint64_t,const double p[3],const double q[4],double op[3],double oq[4]) { std::memcpy(op,p,24);std::memcpy(oq,q,32);return 1; }
 sco_result SpawnActor(sco_plugin* s,const char* cls,uint64_t z,const double[3],uint64_t* id) { CHECK(s==owner && z==7 && std::strstr(cls,"Civilian"));++spawnCalls;*id=100+spawnCalls;return SCO_OK; }
 sco_result RemoveActor(sco_plugin* s,uint64_t id) { CHECK(s==owner && id>=101);++removeCalls;return SCO_OK; }
-int Alive(uint64_t) { return 1; }
+constexpr uint64_t bridgeEntity=10000;
+bool bridgeAlive=false,bridgeHasZone=false;
+unsigned bridgeSpawns=0,bridgeMoves=0;
+double bridgeX=0;
+const char* BridgeSpawnAs(sco_plugin* s,const char* cls,const double p[3],uint64_t* id) {
+    CHECK(s==owner && !std::strcmp(cls,"Synthetic_Prop") && p[0]==1);
+    ++bridgeSpawns;*id=bridgeEntity;return nullptr;
+}
+int BridgeZone(uint64_t id,uint64_t* zone) {
+    CHECK(id==bridgeEntity);
+    if(!bridgeHasZone) return 0;
+    *zone=7;return 1;
+}
+int BridgeTransform(sco_plugin* s,uint64_t id,uint64_t zone,const double p[3],const double q[4]) {
+    CHECK(s==owner && id==bridgeEntity && zone==7 && p[1]==2 && p[2]==3 && q[3]==1);
+    ++bridgeMoves;bridgeX=p[0];return 1;
+}
+int Alive(uint64_t id) { return id!=bridgeEntity || bridgeAlive; }
 double lastGhostX=0;
 sco_result Transform(sco_plugin* s,uint64_t id,uint64_t z,const double p[3],const double[4]) { CHECK(s==owner && id>=101 && z==7);++transformCalls;lastGhostX=p[0];return SCO_OK; }
 sco_net_v1 net{};sco_widgets_v1 widgets{};sco_storage_v1 storage{};sc_private_session_v1 broker{};
 sc_spatial_v1 spatial{};sc_game_spatial_v1 poses{};sc_actors_v1 actors{};sc_entities_v1 entities{};
+sc_spawn_service_v1 spawnService{};
 sco_result Query(const char* name,uint32_t version,const void** out) {
     *out=nullptr;
     if(!std::strcmp(name,SCO_NET_NAME)) *out=&net;
@@ -192,6 +211,7 @@ sco_result Query(const char* name,uint32_t version,const void** out) {
     else if(!std::strcmp(name,SC_GAME_SPATIAL_NAME)) *out=&poses;
     else if(!std::strcmp(name,SC_ACTORS_NAME)) *out=&actors;
     else if(!std::strcmp(name,SC_ENTITIES_NAME)) *out=&entities;
+    else if(!std::strcmp(name,SC_SPAWN_SERVICE_NAME) && version==SC_SPAWN_SERVICE_VERSION) *out=&spawnService;
     return *out?SCO_OK:SCO_NOT_FOUND;
 }
 void UI(uint32_t id,uint32_t kind,const char* text=nullptr,double value=0) {
@@ -484,7 +504,7 @@ void ChatLayoutChecks() {
     CHECK(!ChatReads(ChatRaw(0,0,2,Bytes({'h','i'}))) && !ChatReads(ChatRaw(2,0,2,Bytes({'h','i'}))) && !ChatReads(ChatRaw(255,0,2,Bytes({'h','i'}))));
     CHECK(!ChatReads(ChatRaw(1,1,2,Bytes({'h','i'}))) && !ChatReads(ChatRaw(1,255,2,Bytes({'h','i'}))));
     // A buffer too small for the message is refused, not cut.
-    uint8_t small[3];CHECK(mpwire::EncodeChat("hi",2,small,sizeof(small))==0 && mpwire::EncodeChat(nullptr,2,small,sizeof(small))==0);
+    uint8_t shortBuffer[3];CHECK(mpwire::EncodeChat("hi",2,shortBuffer,sizeof(shortBuffer))==0 && mpwire::EncodeChat(nullptr,2,shortBuffer,sizeof(shortBuffer))==0);
     // UTF-8 that is fine.
     CHECK(ChatTextPasses(Bytes({'a',' ','b','~'})));
     CHECK(ChatTextPasses(Bytes({0xC3,0xA9})));                  // e acute
@@ -520,6 +540,85 @@ void ChatLayoutChecks() {
     Bytes cutAtEnd(159,uint8_t('a'));cutAtEnd.push_back(0xC3);                       // 160 bytes, the last one the lead of a character
     CHECK(!ChatReads(ChatRaw(1,0,160,cutAtEnd)));
     CHECK(ChatBytes(std::string("a\0b",3)).empty() && ChatBytes("a\nb").empty() && ChatBytes("a\tb").empty());
+}
+void BridgeMoveWorkflow(const sco_api& api,sco_result (*load)(const sco_api*,sco_plugin*),void (*unload)()) {
+#ifdef _WIN32
+    WSADATA wsa{};
+    if(WSAStartup(MAKEWORD(2,2),&wsa)!=0) { CHECK(false);return; }
+#endif
+    const auto fd=socket(AF_INET,SOCK_DGRAM,0);
+    CHECK(fd!=SC_BRIDGE_INVALID);
+    if(fd!=SC_BRIDGE_INVALID) {
+        sockaddr_in relay{};
+        relay.sin_family=AF_INET;
+        relay.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+#ifdef _WIN32
+        int addressSize=sizeof(relay);
+#else
+        socklen_t addressSize=sizeof(relay);
+#endif
+        if(bind(fd,reinterpret_cast<sockaddr*>(&relay),addressSize)==0 &&
+           getsockname(fd,reinterpret_cast<sockaddr*>(&relay),&addressSize)==0) {
+            spawnService.size=sizeof(spawnService);
+            spawnService.spawn_as=BridgeSpawnAs;
+            spawnService.set_entity_transform=BridgeTransform;
+            spatial.zone_of_entity=BridgeZone;
+            networkActive=false;state=SC_PRIVATE_SESSION_IDLE;selfId=1;members={1,2};memberTotal=2;
+            db={{"name","Pilot"},{"bridge_enabled","1"},{"bridge_port",std::to_string(ntohs(relay.sin_port))}};
+            const auto result=load(&api,owner);
+            CHECK(result==SCO_OK);
+            if(result==SCO_OK) {
+                networkActive=true;state=SC_PRIVATE_SESSION_HOSTING;StateEvent(true);Tick();
+                fd_set readable;FD_ZERO(&readable);FD_SET(fd,&readable);
+                timeval deadline{1,0};
+#ifdef _WIN32
+                const int nfds=0;
+#else
+                const int nfds=fd+1;
+#endif
+                if(select(nfds,&readable,nullptr,nullptr,&deadline)==1) {
+                    char hello[128]{};
+                    sockaddr_in plugin{};
+                    addressSize=sizeof(plugin);
+                    const auto got=recvfrom(fd,hello,sizeof(hello),0,reinterpret_cast<sockaddr*>(&plugin),&addressSize);
+                    const auto expected=sc::wire::Frame(sc::wire::Kind::Hello,"Pilot");
+                    CHECK(got==static_cast<int>(expected.size()) && !std::memcmp(hello,expected.data(),expected.size()));
+                    const auto sendFrame=[&](sc::wire::Kind kind,const Bytes& payload) {
+                        const auto frame=sc::wire::Frame(kind,payload.data(),payload.size());
+                        CHECK(sendto(fd,reinterpret_cast<const char*>(frame.data()),static_cast<int>(frame.size()),0,
+                                     reinterpret_cast<const sockaddr*>(&plugin),addressSize)==static_cast<int>(frame.size()));
+                    };
+                    Bytes spawn;sc::wire::PutEntitySpawn(spawn,1,1,0,0,"Synthetic_Prop");
+                    sendFrame(sc::wire::Kind::EntitySpawn,spawn);
+                    for(double x:{10.,20.}) {
+                        Bytes move;sc::wire::PutU64(move,1);sc::wire::PutF64(move,x);
+                        sc::wire::PutF64(move,2);sc::wire::PutF64(move,3);
+                        sendFrame(sc::wire::Kind::EntityMove,move);
+                    }
+                    sendFrame(sc::wire::Kind::Chat,Bytes{'e','n','d'});
+                    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+                    do {
+                        Tick();
+                        if(LogCount("server: end")) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    } while(std::chrono::steady_clock::now()<until);
+                    CHECK(LogCount("server: end")==1 && bridgeSpawns==1 && bridgeMoves==0);
+                    bridgeAlive=true;Tick();CHECK(bridgeMoves==0); // entity is alive but has no zone yet
+                    bridgeHasZone=true;Tick();CHECK(bridgeMoves==1 && bridgeX==20);
+                    Tick();CHECK(bridgeMoves==1); // successful retry was consumed
+                } else CHECK(!"bridge HELLO did not reach the loopback relay");
+                unload();
+            }
+        } else CHECK(!"could not bind loopback relay");
+#ifdef _WIN32
+        closesocket(fd);
+#else
+        close(fd);
+#endif
+    }
+#ifdef _WIN32
+    WSACleanup();
+#endif
 }
 }
 int main(int argc,char** argv) {
@@ -856,11 +955,12 @@ int main(int argc,char** argv) {
         refuseNear=false;
         unload();CHECK(messages.empty() && events.empty());
     }
+    BridgeMoveWorkflow(api,load,unload);
 #if defined(_WIN32)
     FreeLibrary(module);
 #else
     dlclose(module);
 #endif
-    std::printf("multiplayer module: %u passed, %u failed (synthetic public services; no sockets/game)\n",passed,failed);
+    std::printf("multiplayer module: %u passed, %u failed (synthetic public services; rules bridge loopback; no game)\n",passed,failed);
     return failed?1:0;
 }

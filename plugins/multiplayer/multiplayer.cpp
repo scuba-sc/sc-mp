@@ -868,22 +868,26 @@ void BridgeSpawn(void*,uint64_t sid,const std::string& cls,double x,double y,dou
 }
 // Moving mode entities. set_entity_transform is only valid once an entity has streamed in
 // (it answers 0 before then), so a move that arrives too early is kept and retried.
-void ApplyMove(uint64_t sid,const PendingMove& m) {
-    auto it=g_props.find(sid);
-    if(it==g_props.end()||!g_spawn||!entities||!spatial) return;
+bool TryBridgeMove(uint64_t id,const PendingMove& m) {
     uint64_t zone=0;
-    if(!entities->alive(it->second)) { g_pendingMoves[sid]=m; return; }   // not streamed in yet
-    if(spatial->zone_of_entity(it->second,&zone)) return;
+    if(!METHOD(entities,alive) || !entities->alive(id) ||
+       !METHOD(spatial,zone_of_entity) || !spatial->zone_of_entity(id,&zone)) return false;
     const double rot[4]={0,0,0,1};
     const double pos[3]={m.x,m.y,m.z};
-    if(!g_spawn->set_entity_transform(self,it->second,zone,pos,rot)) g_pendingMoves[sid]=m;
-    else g_pendingMoves.erase(sid);
+    return g_spawn->set_entity_transform(self,id,zone,pos,rot)!=0;
 }
-void BridgeMove(void*,uint64_t sid,double x,double y,double z) { ApplyMove(sid,{x,y,z}); }
+void BridgeMove(void*,uint64_t sid,double x,double y,double z) {
+    auto it=g_props.find(sid);
+    if(it==g_props.end()) return;
+    const PendingMove move{x,y,z};
+    if(TryBridgeMove(it->second,move)) g_pendingMoves.erase(sid);
+    else g_pendingMoves[sid]=move;
+}
 void BridgeFlushMoves() {
-    if(g_pendingMoves.empty()) return;
-    std::vector<std::pair<uint64_t,PendingMove>> pending(g_pendingMoves.begin(),g_pendingMoves.end());
-    for(const auto& kv:pending) ApplyMove(kv.first,kv.second);
+    for(auto it=g_pendingMoves.begin();it!=g_pendingMoves.end();) {
+        if(TryBridgeMove(g_props.at(it->first),it->second)) it=g_pendingMoves.erase(it);
+        else ++it;
+    }
 }
 void BridgeDespawn(void*,uint64_t sid) {
     g_pendingMoves.erase(sid);
@@ -907,6 +911,7 @@ void Tick(const char*,const void*,void*) {
         h.on_chat=&BridgeChat;h.on_bag_scoped=&BridgeBagScoped;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
         h.on_entity_spawn=&BridgeSpawn;h.on_entity_remove=&BridgeDespawn;h.on_entity_move=&BridgeMove;
         bridge->Pump(h);
+        BridgeFlushMoves();
         BridgePoseTick();
     }
     const bool active=Active() && State().state!=SC_PRIVATE_SESSION_IDLE;
