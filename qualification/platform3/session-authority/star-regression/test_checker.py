@@ -4,6 +4,7 @@
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,6 +21,20 @@ class CheckerTests(unittest.TestCase):
         with self.assertRaisesRegex(checker.Failure, omitted):
             checker.workflow_cases(lines, spec, record)
         self.assertFalse(record["cases"][omitted])
+
+    def test_stale_sdk_inventory_does_not_match_a_fresh_artifact(self):
+        with TemporaryDirectory() as scratch:
+            build = Path(scratch)
+            module = build / "multiplayer.dll"
+            module.write_bytes(b"fresh artifact")
+            artifact_hash = checker.sha256(module)
+            stamp = build / "star-regression-Release-sc-offline-multiplayer.txt"
+            stamp.write_text(f"{module}\n{artifact_hash}\nnew inventory\ncompatibility\ncache\n", encoding="utf-8")
+            digests = {"module": artifact_hash, "sdk_inventory": "old inventory",
+                       "sdk_compatibility": "compatibility", "cmake_cache": "cache"}
+            with self.assertRaisesRegex(checker.Failure, "SDK inventory"):
+                checker.verify_sdk_build({"module_build": build, "module": module},
+                                         {name: {"sha256": digest} for name, digest in digests.items()})
 
 
 if __name__ == "__main__":

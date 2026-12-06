@@ -51,6 +51,23 @@ def git(repo, *args):
                                    encoding="utf-8", timeout=15).strip()
 
 
+def verify_sdk_build(paths, inputs):
+    target_roles = {
+        "sc-offline-multiplayer": "module",
+        "sc-bridge-selftest": "bridge",
+        "ipc-live-probe": "ipc_live_probe",
+        "multiplayer-module-test": "module_workflow",
+    }
+    metadata = tuple(inputs[name]["sha256"] for name in ("sdk_inventory", "sdk_compatibility", "cmake_cache"))
+    for target, role in target_roles.items():
+        stamp = paths["module_build"] / f"star-regression-Release-{target}.txt"
+        lines = stamp.read_text(encoding="utf-8").splitlines()
+        require(len(lines) == 5 and paths[role].samefile(lines[0]), f"{target}: build stamp names a different artifact")
+        require(lines[1] == inputs[role]["sha256"], f"{target}: artifact differs from its post-build stamp")
+        require(tuple(lines[2:]) == metadata, f"{target}: SDK inventory, compatibility, or CMake cache differs from its post-build stamp")
+        inputs[f"build_stamp_{role}"] = {"path": str(stamp), "sha256": sha256(stamp)}
+
+
 def read_inputs(manifest, receipt):
     data = json.loads(manifest.read_text(encoding="utf-8"))
     file_roles = ("cs_host", "rust_host", "bridge", "module", "ipc_live_probe", "module_workflow", "ctest",
@@ -96,6 +113,7 @@ def read_inputs(manifest, receipt):
     }
     for role, path in supporting.items():
         receipt["inputs"][role] = {"path": str(path), "sha256": sha256(path)}
+    verify_sdk_build(paths, receipt["inputs"])
     receipt["sdk"] = json.loads(compatibility.read_text(encoding="utf-8"))
     return paths
 
