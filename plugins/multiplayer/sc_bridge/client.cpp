@@ -3,6 +3,9 @@
 #include "client.h"
 #include <cstring>
 #include <cstdio>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 
 namespace sc::bridge {
 

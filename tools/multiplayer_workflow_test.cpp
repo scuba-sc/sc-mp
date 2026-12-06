@@ -563,7 +563,7 @@ void BridgeMoveWorkflow(const sco_api& api,sco_result (*load)(const sco_api*,sco
             spawnService.spawn_as=BridgeSpawnAs;
             spawnService.set_entity_transform=BridgeTransform;
             spatial.zone_of_entity=BridgeZone;
-            networkActive=false;state=SC_PRIVATE_SESSION_IDLE;selfId=1;members={1,2};memberTotal=2;
+            Reset();modLog.clear();serverIsRelay=false;selfId=1;members={1,2};memberTotal=2;
             db={{"name","Pilot"},{"bridge_enabled","1"},{"bridge_port",std::to_string(ntohs(relay.sin_port))}};
             const auto result=load(&api,owner);
             CHECK(result==SCO_OK);
