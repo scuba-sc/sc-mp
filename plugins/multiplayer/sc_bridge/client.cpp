@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // ScBridge implementation. No threads: every call is non-blocking and safe from the plugin's
 // frame hook. See client.h for the contract.
 #include "client.h"

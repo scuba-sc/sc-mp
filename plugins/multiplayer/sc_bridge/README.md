@@ -35,8 +35,8 @@ No sockets are opened in the plugin beyond this client's one; no threads are add
 
 `EntitySpawn` carries `[u64 id][f64 x][f64 y][f64 z][class]`; `EntityRemove` carries `[u64 id]`.
 `Client::Handlers` exposes `on_entity_spawn` / `on_entity_remove`. The server id is **not** a game id:
-the plugin calls `spawn_as` (spawn.entities 1.2) and remembers the mapping, so the props a mode
-creates actually appear in game.
+the plugin calls `spawn_as` (spawn.entities 1.2) and remembers the returned mapping.
+Submission is not proof that the entity became visible. **Not run in game.**
 
 `Decode()`'s kind ceiling is `Kind::EntityRemove`, not a literal — a hard-coded 8 silently dropped
 both frames until `bridge_selftest` caught it.
@@ -45,5 +45,4 @@ both frames until `bridge_selftest` caught it.
 three bags the way KCD:MP does; `on_bag_scoped` receives all of it.
 
 `EntityMove` (kind 11) carries `[u64 id][f64 x][f64 y][f64 z]`; `on_entity_move` receives it and the
-plugin applies `set_entity_transform`, retrying while the entity has not streamed in yet. Without
-this, a mode's NPCs appear at their spawn point and never move.
+plugin attempts `set_entity_transform`, retrying on later ticks while the entity or its zone is unavailable.

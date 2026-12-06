@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 // ScBridge: the plugin's client for sc-server protocol v1. Owns one non-blocking UDP socket and
 // nothing else; the plugin pumps it from its own frame hook, so no extra thread and no blocking.
