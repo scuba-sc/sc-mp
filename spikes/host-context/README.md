@@ -45,15 +45,14 @@ the captured copy stays valid for its recorded generation. This is not a guarant
 of latest state at return. New reads follow the current generation and admission
 state; preserving an admitted old copy does not authorize a new stale read.
 
-Build with the specified kit and run the independent processes. The direct
-CMake build verifies the extracted inventory using CMake itself and does not
-require Python. The separate offline archive qualifier below requires Python
-3.8 or newer:
+The direct build packages and verifies a development kit from the selected Core checkout.
+It requires Git and Python 3. The historical archive qualification below remains separate.
 
 ```sh
-cmake -S spikes/host-context -B /tmp/host-context-build -DSDK_ROOT=/path/to/extracted/sco-sdk-core-source-2.4.0 -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/host-context-build --target host-context
-ctest --test-dir /tmp/host-context-build --output-on-failure
+git submodule update --init
+cmake -S spikes/host-context -B build-host-context -DCMAKE_BUILD_TYPE=Release
+cmake --build build-host-context --target host-context
+ctest --test-dir build-host-context --output-on-failure
 ```
 
 `basic` prints the copied context before and after replacement and the leave and
@@ -99,7 +98,7 @@ session, and it creates no production adapter worker or provider slot. Timing
 deadlines bound waits but do not establish a hard wall-clock bound for the
 core API's scheduling, mutex acquisition or joining.
 
-For repeatable offline qualification, use the published core-source archive from `sdk-v2.4.0`. The expected
+To reproduce the historical archive qualification, use the published `sdk-v2.4.0` core-source archive. The expected
 archive SHA-256 is
 `df756719da0de54ead18973258d3bc35640e26d44088b3b6ffcf8672ebb1ee51`.
 Then run:
@@ -128,10 +127,10 @@ extraction; see [the verifier tests](../../tests/host-context/README.md) for
 exact bounds and metadata coverage. Qualification assumes private, stable
 output and inputs; it does not defend against hostile concurrent tree mutation
 or establish artifact origin. The full verifier suite targets Linux/POSIX; all
-21 tests must execute without skips, including FIFO and symlink cases. A separate
-Windows MSVC x64 Release job checks the same pinned archive and extracted
-inventory, then runs all 11 adapter lifecycle CTests without skipping scenarios.
-It does not run the POSIX-specific malformed-tree cases or sanitizers. The
+21 tests must execute without skips, including FIFO and symlink cases.
+MSVC x64 Release and Linux CI build from the pinned Core checkout and run the
+11 adapter lifecycle CTests. The Linux sanitizer lane is also source-built.
+The historical archive verifier's POSIX mutation cases remain available offline. The
 fixture remains synthetic and does not establish native-provider, runtime, or
 game support. The newly written verifier and tests were informed
 by the earlier `cmake/VerifyExtractedKit.cmake` from commit

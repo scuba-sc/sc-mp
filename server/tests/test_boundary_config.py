@@ -20,7 +20,7 @@ def main():
                                   stderr=subprocess.STDOUT, timeout=90, **kwargs)
 
         def refused(result, expected, label):
-            if result.returncode == 0 or expected not in result.stdout:
+            if result.returncode == 0 or expected not in " ".join(result.stdout.split()):
                 raise RuntimeError(f"{label} was not refused as expected:\n{result.stdout}")
             print(f"ok   {label} refused")
 
