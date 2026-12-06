@@ -85,14 +85,6 @@ $targetConfig = Join-Path $destinationPath 'sco-relay.conf'
 $exampleConfig = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\sco-relay.example.conf'))
 $null = Assert-RegularFile $exampleConfig 'The example config'
 
-$oldExecutable = Get-OptionalRegularFile $targetExecutable 'The staged executable'
-$hadExecutable = $null -ne $oldExecutable
-$oldConfig = Get-OptionalRegularFile $targetConfig 'The staged config'
-$hadConfig = $null -ne $oldConfig
-if ($hadExecutable -and -not $ReplaceExisting) {
-    throw "The selected directory already contains sco-relay.exe. No files were changed; pass -ReplaceExisting only after confirming this is the relay executable to replace."
-}
-
 $token = [Guid]::NewGuid().ToString('N')
 $stagedExecutable = Join-Path $destinationPath ".sco-relay.exe.stage-$token"
 $stagedConfig = Join-Path $destinationPath ".sco-relay.conf.stage-$token"
@@ -100,8 +92,27 @@ $backupExecutable = Join-Path $destinationPath ".sco-relay.exe.backup-$token"
 $rollbackExecutable = Join-Path $destinationPath ".sco-relay.exe.rollback-$token"
 $configCreated = $false
 $executableChanged = $false
+$hadExecutable = $false
+$lockPath = Join-Path $destinationPath '.sco-relay.stage.lock'
+try {
+    # Create the lease atomically. Windows removes it when the owning handle closes,
+    # including an interrupted process, so an old run cannot leave a stale lock.
+    $stageLock = [IO.FileStream]::new($lockPath, [IO.FileMode]::CreateNew,
+        [IO.FileAccess]::Write, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+}
+catch {
+    throw "Could not acquire the relay staging lock in the selected directory: $($_.Exception.Message)"
+}
 
 try {
+    $oldExecutable = Get-OptionalRegularFile $targetExecutable 'The staged executable'
+    $hadExecutable = $null -ne $oldExecutable
+    $oldConfig = Get-OptionalRegularFile $targetConfig 'The staged config'
+    $hadConfig = $null -ne $oldConfig
+    if ($hadExecutable -and -not $ReplaceExisting) {
+        throw "The selected directory already contains sco-relay.exe. No files were changed; pass -ReplaceExisting only after confirming this is the relay executable to replace."
+    }
+
     # Stage beside the destination so the final rename stays on the same volume.
     [IO.File]::Copy($source.FullName, $stagedExecutable, $false)
     if (-not $hadConfig) {
@@ -163,6 +174,7 @@ finally {
     Remove-TemporaryFile $stagedExecutable
     Remove-TemporaryFile $stagedConfig
     Remove-TemporaryFile $rollbackExecutable
+    $stageLock.Dispose()
 }
 
 if ($hadExecutable) {

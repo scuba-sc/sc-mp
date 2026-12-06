@@ -41,6 +41,27 @@ try {
     $stagedConfig = Join-Path $stageDirectory 'sco-relay.conf'
     [IO.File]::WriteAllText($sourceExecutable, 'synthetic relay build v1')
 
+    # An overlapping first-time staging operation owns this directory. Failing
+    # before either final write is what prevents rolling back another run's files.
+    $lockPath = Join-Path $stageDirectory '.sco-relay.stage.lock'
+    $lock = [IO.FileStream]::new($lockPath, [IO.FileMode]::CreateNew,
+        [IO.FileAccess]::Write, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+    try {
+        $blocked = $false
+        try {
+            $null = Invoke-Stage $stageScript $sourceExecutable $stageDirectory
+        }
+        catch {
+            $blocked = $_.Exception.Message.Contains('staging lock')
+        }
+        Assert-True $blocked 'An overlapping first stage was not refused.'
+        Assert-True (-not (Test-Path -LiteralPath $stagedExecutable)) 'An overlapping stage wrote the executable.'
+        Assert-True (-not (Test-Path -LiteralPath $stagedConfig)) 'An overlapping stage wrote the config.'
+    }
+    finally {
+        $lock.Dispose()
+    }
+
     $firstStageOutput = Invoke-Stage $stageScript $sourceExecutable $stageDirectory
     $actualExecutable = [IO.File]::ReadAllText($stagedExecutable)
     $actualConfig = [IO.File]::ReadAllText($stagedConfig)
