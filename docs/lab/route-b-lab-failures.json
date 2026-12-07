@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "head": "13531abdeb407b554ce6e2da518b9deeccb4caf8",
+  "head": "f8f8eeaf40974cca95e1a755ccbaf78d4a9c1f19",
   "inputs_sha256": {
     "relay": "c35524519b9b8ae9aad27566c556f3ed1873cad5c0a5756bad82981e8caf9f07",
     "core_peer": "fe65ab87c1dfe08d3f690bcef0f5d22cda8b52972d42877cbdac2c6190fffb25",
-    "link": "8fde1c7a5aa8cd8bb6e1f797262caa72afb6a3235462c0e525a6d0e93046427e",
-    "probe": "27381719b036d0505279a87610421d5f39819fb106a3005e04822c866201d432"
+    "link": "1226cb11ddea63cab47cee467b170087429107ae578d72a0321b5da2e54de95c",
+    "probe": "f9acdbd95ab40a432827813e91a7d4a46b9f1bafb7aa6cf05e8cabf6ee0718b3"
   },
   "cases": {
     "nonstock_relay_timeout": {
@@ -185,6 +185,26 @@
       ]
     },
     "tampered audit": {
+      "exit": 3,
+      "failures": [
+        {
+          "reason": "audit_unhealthy",
+          "message": "The community server's audit is unavailable. Contact the host.",
+          "retrying": false
+        }
+      ]
+    },
+    "missing config": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "configuration",
+          "message": "Multiplayer configuration is invalid or unavailable.",
+          "retrying": false
+        }
+      ]
+    },
+    "malformed config": {
       "exit": 1,
       "failures": [
         {
@@ -217,5 +237,5 @@
       "reason": "isolated Linux transport only; no game or launcher was run"
     }
   },
-  "hosted_run": "https://github.com/scuba-sc/sc-mp/actions/runs/47785201695/job/146514292577"
+  "hosted_run": "https://github.com/scuba-sc/sc-mp/actions/runs/47791318584/job/146535529788"
 }
