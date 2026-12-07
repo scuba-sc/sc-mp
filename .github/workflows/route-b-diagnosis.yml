@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Route B focused diagnosis
+
+on:
+  pull_request:
+    # One focused run on opening the draft; don't repeat it on the evidence-only push.
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+  LAB_DRIVER: qualification/platform3/community-internet/transport/diagnosis.py
+
+jobs:
+  build:
+    # pull_request.branches would select the base, not this stacked draft's head.
+    if: ${{ github.event.pull_request.draft && github.head_ref == 'agent/mp-route-b-tune' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.inputs.outputs.artifact }}
+      manifest: ${{ steps.inputs.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          submodules: true
+          persist-credentials: false
+      - name: Build exact-head locked diagnostic inputs once
+        id: inputs
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          core="$(git rev-parse :external/sco-core)"
+          test "$(git -C external/sco-core rev-parse HEAD)" = "$core"
+          transport=platform3/community-internet/transport
+          cargo +stable test --locked --release --manifest-path "$transport/Cargo.toml" \
+            -p route-b-wire --features lab-diagnosis --lib lab_forward::tests
+          cargo +stable build --locked --release --manifest-path "$transport/Cargo.toml" \
+            -p sco-route-b --features lab-diagnosis --bin sco-route-b --example route_b_probe
+          env -u SCO_CORE_DIR cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target sco-relay route-b-lab-player --parallel 4
+          mkdir diagnosis-inputs
+          cp build/server/sco-relay build/route-b-lab-player \
+            "$transport/target/release/sco-route-b" "$transport/target/release/examples/route_b_probe" diagnosis-inputs/
+          printf '%s\n' "$EXPECTED_HEAD" > diagnosis-inputs/sc-mp
+          printf '%s\n' "$core" > diagnosis-inputs/sco-core
+          (cd diagnosis-inputs && sha256sum sco-relay route-b-lab-player sco-route-b route_b_probe sc-mp sco-core > checksums)
+          printf 'artifact=route-b-diagnosis-inputs-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf 'manifest=%s\n' "$(sha256sum diagnosis-inputs/checksums | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.inputs.outputs.artifact }}
+          path: diagnosis-inputs/
+          if-no-files-found: error
+
+  matched:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        lane: [p3-clean, p15-rtt80, p15-rtt200, p15-slow, p15-random5, p15-burst5]
+    env:
+      LANE: ${{ matrix.lane }}
+      EXPECTED_MANIFEST: ${{ needs.build.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: diagnosis-inputs
+      - name: Measure the baseline and diagnostic arms sequentially
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(sha256sum diagnosis-inputs/checksums | cut -d ' ' -f 1)" = "$EXPECTED_MANIFEST"
+          (cd diagnosis-inputs && sha256sum -c checksums)
+          test "$(< diagnosis-inputs/sc-mp)" = "$EXPECTED_HEAD"
+          test "$(< diagnosis-inputs/sco-core)" = "$(git rev-parse :external/sco-core)"
+          chmod +x diagnosis-inputs/{sco-relay,route-b-lab-player,sco-route-b,route_b_probe}
+          sudo python3 -B "$LAB_DRIVER" run --lane "$LANE" \
+            --relay diagnosis-inputs/sco-relay --player diagnosis-inputs/route-b-lab-player \
+            --link diagnosis-inputs/sco-route-b --probe diagnosis-inputs/route_b_probe \
+            --head "$EXPECTED_HEAD" --core "$(< diagnosis-inputs/sco-core)" \
+            --runner "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --out "$RUNNER_TEMP/route-b-diagnosis"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: route-b-diagnosis-cells-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/route-b-diagnosis/cell-*.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: route-b-diagnosis-logs-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/route-b-diagnosis/*/*.log
+            ${{ runner.temp }}/route-b-diagnosis/*/observations.jsonl
+          if-no-files-found: warn
+
+  summary:
+    if: ${{ always() && github.event.pull_request.draft && github.head_ref == 'agent/mp-route-b-tune' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [build, matched]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true # The reducer reports any missing cells explicitly.
+        with:
+          pattern: route-b-diagnosis-cells-*-${{ github.run_attempt }}
+          path: diagnosis-cells
+      - name: Reconcile every planned cell, including unavailable measurements
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 -B "$LAB_DRIVER" reduce --receipts diagnosis-cells \
+            --head "$EXPECTED_HEAD" --core "$(git rev-parse :external/sco-core)" \
+            --runner "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --out route-b-diagnosis-summary.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: route-b-diagnosis-summary-${{ github.run_attempt }}
+          path: route-b-diagnosis-summary.json
+          if-no-files-found: error

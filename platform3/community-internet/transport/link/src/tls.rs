@@ -15,6 +15,13 @@ use x509_parser::{certificate::X509Certificate, prelude::FromDer, time::ASN1Time
 
 const ALPN: &[u8] = b"sco-route-b/1";
 const TLS_FILE_LIMIT: u64 = 64 * 1024;
+const INITIAL_WINDOW_BYTES: u64 = 12_000;
+
+fn datagram_controller() -> Arc<quinn::congestion::BbrConfig> {
+    let mut bbr = quinn::congestion::BbrConfig::default();
+    bbr.initial_window(INITIAL_WINDOW_BYTES);
+    Arc::new(bbr)
+}
 
 fn transport(incoming_control: bool) -> Arc<quinn::TransportConfig> {
     let mut config = quinn::TransportConfig::default();
@@ -33,7 +40,44 @@ fn transport(incoming_control: bool) -> Arc<quinn::TransportConfig> {
         .mtu_discovery_config(None)
         .datagram_receive_buffer_size(Some(44_800))
         .datagram_send_buffer_size(QUINN_TX_BUFFER_BYTES);
+    #[cfg(feature = "lab-diagnosis")]
+    if route_b_wire::lab_variant() != "off" {
+        // Keep the diagnostic arms anchored to the original Cubic baseline.
+        apply_lab_transport(&mut config);
+        return Arc::new(config);
+    }
+    // The measured jitter path repeatedly drove Cubic to its minimum window.
+    // Use Quinn's delivery-model controller and packet pacer, not a deeper FIFO.
+    config.congestion_controller_factory(datagram_controller());
     Arc::new(config)
+}
+
+#[cfg(feature = "lab-diagnosis")]
+fn apply_lab_transport(config: &mut quinn::TransportConfig) {
+    use quinn::congestion::{CubicConfig, NewRenoConfig};
+
+    match route_b_wire::lab_variant() {
+        "buffer32" => {
+            config.datagram_send_buffer_size(32 * QUINN_TX_BUFFER_BYTES);
+        }
+        "newreno" => {
+            let mut controller = NewRenoConfig::default();
+            controller.initial_window(INITIAL_WINDOW_BYTES);
+            config.congestion_controller_factory(Arc::new(controller));
+        }
+        "bbr" => {
+            config.congestion_controller_factory(datagram_controller());
+        }
+        "iw32" => {
+            let mut controller = CubicConfig::default();
+            controller.initial_window(38_400);
+            config.congestion_controller_factory(Arc::new(controller));
+        }
+        "chat-stream" => {
+            config.max_concurrent_uni_streams(1u32.into());
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn gateway_config(
@@ -196,6 +240,27 @@ mod tests {
         fn clone_box(&self) -> Box<dyn Controller> { Box::new(self.clone()) }
         fn initial_window(&self) -> u64 { Self::OPEN }
         fn into_any(self: Box<Self>) -> Box<dyn Any> { self }
+    }
+
+    #[tokio::test]
+    async fn pinned_loopback_negotiates_the_realtime_path_in_both_directions() {
+        const NAME: &str = "route-b.test";
+        let (server, pin) = test_server(NAME);
+        let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let config = player_config(pin, Arc::new(AtomicBool::new(false))).unwrap();
+        let (player, gateway) = timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                async { client.connect_with(config, server.local_addr().unwrap(), NAME).unwrap().await.unwrap() },
+                async { server.accept().await.unwrap().await.unwrap() },
+            )
+        }).await.expect("pinned QUIC handshake");
+        for conn in [&player, &gateway] {
+            let controller = conn.congestion_state();
+            assert!(controller.into_any().is::<quinn::congestion::Bbr>());
+            // Still enough room for a maximum Route B fragment, not two such fragments.
+            let empty = conn.datagram_send_buffer_space();
+            assert!((route_b_wire::MIN_QUIC_DATAGRAM..=QUINN_TX_BUFFER_BYTES).contains(&empty));
+        }
     }
 
     #[tokio::test]

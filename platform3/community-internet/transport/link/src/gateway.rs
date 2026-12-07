@@ -14,6 +14,8 @@ use quinn::{Connection, ConnectionError, Endpoint, Incoming, SendStream};
 use route_b_wire::{
     emit, forward, read_control, write_control, Failure, Metrics, Reply, Request, MIN_QUIC_DATAGRAM,
 };
+#[cfg(feature = "lab-diagnosis")]
+use route_b_wire::{LabPath, LabPathPhase};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -415,6 +417,8 @@ async fn tunnel(
     ready: Reply,
     mut stopped: oneshot::Receiver<Stop>,
 ) -> Exit {
+    #[cfg(feature = "lab-diagnosis")]
+    let lab_path = LabPath::new(&conn, peer);
     let early = tokio::select! {
         biased;
         order = &mut stopped => Some(ExitKind::ordered(order, &conn)),
@@ -426,7 +430,7 @@ async fn tunnel(
     let (kind, forwarding_stopped_at) = if let Some(kind) = early {
         (kind, None)
     } else {
-        emit(json!({"event": "ready", "peer": peer, "resumed": resumed}));
+        let counters = metrics.ready(peer, resumed);
         let sent_before = metrics.udp_datagrams_sent();
         let mut reports = periodic(METRICS_PERIOD);
         let kind = {
@@ -441,14 +445,27 @@ async fn tunnel(
                         Ok(()) | Err(Failure::NetworkLost) => ExitKind::transport(&conn),
                         Err(reason) => ExitKind::Refused(reason),
                     },
-                    _ = reports.tick() => metrics.emit(peer),
+                    _ = reports.tick() => {
+                        counters.periodic();
+                        #[cfg(feature = "lab-diagnosis")]
+                        if let Some(path) = &lab_path {
+                            path.sample(LabPathPhase::Periodic);
+                        }
+                    }
                 }
             }
         }; // Drop the old forwarder, including its queued frames, before closing.
         let stopped_at = (metrics.udp_datagrams_sent() != sent_before).then(Instant::now);
-        metrics.emit(peer);
+        counters.finish();
         (kind, stopped_at)
     };
+    #[cfg(feature = "lab-diagnosis")]
+    {
+        if let Some(path) = &lab_path {
+            path.sample(LabPathPhase::Final);
+        }
+        drop(lab_path); // The refusal path takes ownership of the connection.
+    }
     if let ExitKind::Refused(reason) = kind {
         emit(json!({"event": "failure", "peer": peer, "reason": reason, "message": reason.message()}));
         send_refusal(conn, send, reason).await;

@@ -53,6 +53,9 @@ jobs:
         working-directory: platform3/community-internet/transport
         run: cargo +stable test --locked --workspace --release
 
+      - name: Run Route B receipt regressions
+        run: python -B -m unittest discover -s qualification/platform3/community-internet/transport -p 'test_*.py'
+
       - name: Configure with the pinned Core submodule
         run: |
           $out = Join-Path $PWD 'platform3/community-internet/transport/target/release'

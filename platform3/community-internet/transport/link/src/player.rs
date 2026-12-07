@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use std::{
+    future::Future,
     io::{self, Write}, net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
     path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use route_b_wire::{Failure, MIN_QUIC_DATAGRAM, Metrics, Reply, Request, emit, forward, read_control, write_control};
+use route_b_wire::{CounterScope, Failure, MIN_QUIC_DATAGRAM, Metrics, Reply, Request, emit, forward, read_control, write_control};
+#[cfg(feature = "lab-diagnosis")]
+use route_b_wire::{LabPath, LabPathPhase, LabShutdownStage};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{net::UdpSocket, time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at}};
@@ -14,6 +17,7 @@ use crate::{PlayerArgs, failure, local_udp, read_bounded, state, tls};
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const RESUME_WINDOW: Duration = Duration::from_secs(15);
+const STOP_GRACE: Duration = Duration::from_millis(750);
 const CLOSE_LEAVE: u32 = 0;
 const CLOSE_ABORT: u32 = 1;
 const PEER_LABEL: u64 = 0;
@@ -210,12 +214,20 @@ async fn terminal_reason(read: &mut quinn::RecvStream) -> Failure {
     }
 }
 
-async fn report(metrics: &Metrics, invite: &Invite) -> Result<(), Failure> {
+async fn report(
+    counters: &CounterScope<'_>,
+    invite: &Invite,
+    #[cfg(feature = "lab-diagnosis")] lab_path: Option<&LabPath<'_>>,
+) -> Result<(), Failure> {
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        metrics.emit(PEER_LABEL);
+        counters.periodic();
+        #[cfg(feature = "lab-diagnosis")]
+        if let Some(path) = lab_path {
+            path.sample(LabPathPhase::Periodic);
+        }
         invite.check_expiry()?;
     }
 }
@@ -229,6 +241,21 @@ async fn stop_requested() -> io::Result<()> {
     }
     #[cfg(windows)]
     { tokio::signal::ctrl_c().await }
+}
+
+async fn drain_before(
+    endpoints: impl Iterator<Item = impl Future<Output = ()>>,
+    grace: impl Future<Output = ()>,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = async {
+            for endpoint in endpoints {
+                endpoint.await;
+            }
+        } => true,
+        _ = grace => false,
+    }
 }
 
 fn local_port_error(err: &io::Error) -> Failure {
@@ -321,26 +348,65 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
 
     loop {
         let Active { conn, mut terminal, ticket, relay_passphrase: _ } = active;
-        emit(json!({"event":"ready", "resumed":resumed}));
+        #[cfg(feature = "lab-diagnosis")]
+        let lab_path = LabPath::new(&conn, PEER_LABEL);
+        let counters = metrics.ready(PEER_LABEL, resumed);
         state("tunnel_ready");
-        let reason = tokio::select! {
+        let outcome = tokio::select! {
             biased;
-            result = &mut stop => {
-                conn.close(CLOSE_LEAVE.into(), b"");
-                metrics.emit(PEER_LABEL);
-                state("stopped");
-                for endpoint in remote.endpoints.iter().flatten() {
-                    endpoint.wait_idle().await;
+            result = &mut stop => Err(result),
+            reason = terminal_reason(&mut terminal) => Ok(reason),
+            result = forward(&conn, &local, &metrics, Failure::HandoffRefused, None) =>
+                Ok(result.err().unwrap_or(Failure::NetworkLost)),
+            result = report(
+                &counters, &invite,
+                #[cfg(feature = "lab-diagnosis")] lab_path.as_ref(),
+            ) => Ok(result.err().unwrap_or(Failure::InviteExpired)),
+        };
+        let reason = match outcome {
+            Ok(reason) => reason,
+            Err(result) => {
+                // The select has dropped the forwarder and its queue. Close is best-effort.
+                drop(local);
+                #[cfg(feature = "lab-diagnosis")]
+                if let Some(path) = &lab_path {
+                    path.player_shutdown(LabShutdownStage::Begin);
+                    path.sample(LabPathPhase::BeforeClose);
                 }
+                let deadline = Instant::now() + STOP_GRACE;
+                conn.close(CLOSE_LEAVE.into(), b"");
+                drop(terminal);
+                counters.finish();
+                #[cfg(feature = "lab-diagnosis")]
+                if let Some(path) = &lab_path {
+                    path.player_shutdown(LabShutdownStage::Wait);
+                }
+                let _drained = drain_before(
+                    remote.endpoints.iter().flatten().map(quinn::Endpoint::wait_idle),
+                    sleep_until(deadline),
+                ).await;
+                #[cfg(feature = "lab-diagnosis")]
+                {
+                    if let Some(path) = &lab_path {
+                        path.player_shutdown(LabShutdownStage::End);
+                        if _drained {
+                            path.sample(LabPathPhase::AfterWait);
+                        }
+                    }
+                    drop(lab_path);
+                }
+                drop(conn);
+                drop(remote);
+                state("stopped");
                 return result.map_err(|_| Failure::HandoffRefused);
             }
-            reason = terminal_reason(&mut terminal) => reason,
-            result = forward(&conn, &local, &metrics, Failure::HandoffRefused, None) =>
-                result.err().unwrap_or(Failure::NetworkLost),
-            result = report(&metrics, &invite) => result.err().unwrap_or(Failure::InviteExpired),
         };
+        #[cfg(feature = "lab-diagnosis")]
+        if let Some(path) = &lab_path {
+            path.sample(LabPathPhase::Final);
+        }
         conn.close(CLOSE_ABORT.into(), b"");
-        metrics.emit(PEER_LABEL);
+        counters.finish();
         if reason != Failure::NetworkLost {
             return Err(reason);
         }
@@ -372,6 +438,34 @@ mod tests {
         malformed.gateway = "https://gateway.test:1234".into();
         assert!(matches!(Invite::validate(malformed, 100), Err(Failure::InviteInvalid)));
         assert_eq!(Invite::validate(invite(101), 100).unwrap().pin, [0xb2; 32]);
+    }
+
+    #[test]
+    fn player_drain_has_one_grace_for_all_endpoints() {
+        use std::{cell::Cell, future::poll_fn, pin::pin, task::{Context, Poll, Waker}};
+
+        fn ready_when(ready: &Cell<bool>) -> impl Future<Output = ()> + '_ {
+            poll_fn(|_| if ready.get() { Poll::Ready(()) } else { Poll::Pending })
+        }
+
+        let first_idle = Cell::new(false);
+        let second_idle = Cell::new(false);
+        let expired = Cell::new(false);
+        let drain = || drain_before([&first_idle, &second_idle].into_iter().map(ready_when), ready_when(&expired));
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let mut wait = pin!(drain());
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+        first_idle.set(true);
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+        expired.set(true);
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(false));
+
+        expired.set(false);
+        let mut wait = pin!(drain());
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Pending);
+        second_idle.set(true);
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(true));
     }
 }
 

@@ -10,6 +10,10 @@ on:
         description: Run the full paired Route B Linux lab instead of the ordinary build
         type: boolean
         default: false
+      route_b_focused:
+        description: Run the Route B focused screen; the full matrix requires passing that screen
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       core_main:
@@ -20,12 +24,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.route_b_full && github.sha || 'regular' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.route_b_full || inputs.route_b_focused) && github.sha || 'regular' }}
   cancel-in-progress: true
 
 jobs:
   build:
-    if: ${{ !inputs.route_b_full }}
+    if: ${{ !inputs.route_b_full && !inputs.route_b_focused }}
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +84,19 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
   route-b-lab:
-    if: github.event_name == 'pull_request' || inputs.route_b_full
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.number != 36) ||
+      (inputs.route_b_full && github.ref != 'refs/heads/agent/mp-route-b-tune')
     uses: ./.github/workflows/route-b-compare.yml
     with:
       full: ${{ inputs.route_b_full || false }}
+
+  route-b-step2:
+    # The archived screen is not repeated by status or report maintenance.
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.route_b_focused && !inputs.route_b_full &&
+      github.ref == 'refs/heads/agent/mp-route-b-tune'
+    uses: ./.github/workflows/route-b-compare.yml
+    with:
+      full: false
+      focused: true

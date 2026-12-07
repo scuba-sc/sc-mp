@@ -152,6 +152,8 @@ pub(crate) struct Reassembly {
     pending: VecDeque<Incomplete>,
     replay: Replay,
     rate: Rate,
+    #[cfg(feature = "lab-diagnosis")]
+    freshness: Duration,
 }
 
 impl Reassembly {
@@ -160,7 +162,19 @@ impl Reassembly {
             pending: VecDeque::with_capacity(INCOMPLETE_MAX),
             replay: Replay::default(),
             rate: Rate::new(now),
+            #[cfg(feature = "lab-diagnosis")]
+            freshness: FRESHNESS,
         }
+    }
+
+    #[cfg(feature = "lab-diagnosis")]
+    pub(crate) fn diagnose_with_freshness(&mut self, freshness: Duration) {
+        self.freshness = freshness;
+    }
+
+    #[cfg(feature = "lab-diagnosis")]
+    pub(crate) fn accept_stream(&mut self, now: Instant) -> bool {
+        self.rate.accept(now)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -220,7 +234,11 @@ impl Reassembly {
                     self.replay.retire(old.fragment.seq);
                     stats.discard(Discard::FragmentFull, 1);
                 }
-                self.pending.push_back(Incomplete { fragment, expires: now + FRESHNESS });
+                #[cfg(feature = "lab-diagnosis")]
+                let freshness = self.freshness;
+                #[cfg(not(feature = "lab-diagnosis"))]
+                let freshness = FRESHNESS;
+                self.pending.push_back(Incomplete { fragment, expires: now + freshness });
                 return None;
             }
             fragment.part

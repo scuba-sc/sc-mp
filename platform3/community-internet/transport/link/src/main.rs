@@ -65,6 +65,12 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Command> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    #[cfg(feature = "lab-diagnosis")]
+    if let Err(reason) = route_b_wire::check_lab_variant() {
+        failure(reason, false);
+        route_b_wire::flush_status(std::time::Duration::from_millis(200));
+        return ExitCode::FAILURE;
+    }
     let result = match parse(std::env::args_os().skip(1)) {
         Some(Command::Help) => { println!("{USAGE}"); return ExitCode::SUCCESS; }
         Some(Command::Gateway(config)) => gateway::run(config).await,

@@ -58,7 +58,7 @@ dependency is added.
 `.github/workflows/route-b-baseline.yml` are original GPL-3.0-only qualification
 code for sc-mp. The player uses the existing sc-mp wire encoders and the pinned
 Core development kit. The harness uses Linux namespace, netem and optional
-WireGuard interfaces and the RFC 3550 jitter estimator. It uses synthetic
+WireGuard interfaces and per-stream delay-variation metrics. It uses synthetic
 payloads and no game material.
 
 The paired lab adds original GPL-3.0-only code in
@@ -67,6 +67,28 @@ and `.github/workflows/route-b-compare.yml`. This code uses the existing Route B
 fixture, pinned product binaries and Linux namespace controls. Results and the
 redacted measurement/failure summaries are recorded in `docs/lab/`. No
 additional third-party implementation or game material is distributed.
+
+The focused Route B diagnosis adds original GPL-3.0-only lab code in
+`transport/wire/src/{diagnosis,lab_forward}.rs` under
+`platform3/community-internet/`, in
+`qualification/platform3/community-internet/transport/diagnosis.py`, and in
+`.github/workflows/route-b-diagnosis.yml`. It uses public Quinn APIs, the
+pinned Core wire contract and the existing sc-mp pose/chat contracts. The
+diagnosis report and redacted observations in `docs/lab/` are original hosted
+lab output and analysis. No additional dependency or game material is
+distributed.
+
+`docs/lab/route-b-tune-summary.json` records the focused tuned comparison,
+reduced from exact-revision hosted receipts. Its source artifact hash and
+per-pair receipt hashes are included. The tuned transport and paired
+fixture changes are original GPL-3.0-only code using the same public
+interfaces, with no added dependency or game material.
+
+The Route B receipt regressions in
+`qualification/platform3/community-internet/transport/test_baseline.py` and
+`test_compare_summary.py` in the same directory are original GPL-3.0-only
+tests. The send-order delay-variation figures in the two focused reports
+were reduced again from retained synthetic workload logs.
 
 ## Outside contributions
 

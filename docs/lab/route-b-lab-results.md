@@ -4,6 +4,127 @@ This is an isolated Linux transport comparison, not a release, operating budget,
 public service, independent-host WAN trial, or Windows sandbox qualification.
 **Not run in game.** Rule 11 is unchanged.
 
+## Tuned Route B: focused exact-head comparison
+
+The [focused hosted run](https://github.com/scuba-sc/sc-mp/actions/runs/47812460818)
+measured `09a9ff9cddba993cd11dd6b70cdf6965f88f9f7e` against stock direct UDP
+on the same runner for each pair, with Core
+`764ef7e5f97218c2dfabb0278a3e95e4838c51b2`. The candidate binary was built
+without the diagnostic feature. The full receipt hashes, binary hashes,
+jitter, queue highs, drops, unconfirmed copies, and gate inputs are in the
+[focused JSON](route-b-tune-summary.json). The screen used **one observation
+per cell, always direct first**. It was not a repeated or counterbalanced
+A/B study, and it does not establish statistical significance.
+
+The fix uses Quinn's stock BBR congestion controller with the previous
+12,000-byte initial window. It keeps the 250 ms freshness limit and the
+single-fragment residual in Quinn. Neither the latest-wins nor the
+reliable-chat diagnostic became product behavior: latest-wins alone
+reduced delivered poses under delay, and the extra ordered stream made
+the burst-loss chat tail worse. See the [mechanism report](route-b-diagnosis.md).
+The helper now gives all Quinn endpoints a shared 750 ms to drain after
+requesting Leave. Local exit is not proof of delivery; remote timeout and
+lease rules are unchanged.
+
+The [Linux and Windows loopback workflow](https://github.com/scuba-sc/sc-mp/actions/runs/47812460632)
+passed on the measured head. The Linux fixture covers an authorized
+helper stopping on a blackholed, previously delayed path and separately
+proves that a delivered close permits a fresh authenticated Join. The Rust
+tests cover the shared grace, the actual controller on both pinned QUIC
+endpoints, and the one-late-fragment limit.
+
+The exact-head functional recovery/refusal job also passed. Timed
+restore-to-ready was not measured by the focused network profiles; the
+3 s timed recovery budget belongs to the full matrix.
+
+**Seven of eleven focused pairs met the proposed budgets. Four did not, so
+the full 140-pair matrix was not started.** Direct and candidate both
+completed all eleven workloads and all expected joins. The figures below
+are **before / paired direct / after**: “before” is the prior Route B
+matrix median, and “paired direct” and “after” are the new single matched
+pair. Delivery and latency use the unaffected cohort.
+
+| Players / profile | Pose delivered (%) | Chat delivered (%) | Pose p99 (ms) | Chat p99 (ms) | Join p50 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 / clean | 100.00 / 100.00 / 100.00 | 100.00 / 100.00 / 100.00 | 3.09 / 2.30 / 4.76 | 2.94 / 2.30 / 2.74 | 166.29 / 174.42 / 197.90 |
+| 3 / RTT200 | 90.21 / 99.79 / 99.38 | 100.00 / 100.00 / 100.00 | 484.54 / 262.13 / 270.63 | 430.57 / 269.39 / 240.06 | 1,984.52 / 1,204.14 / 1,798.77 |
+| 3 / burst5 | 94.17 / 89.17 / 94.58 | 100.00 / 100.00 / 100.00 | 2.87 / 2.27 / 5.51 | 203.77 / 202.29 / 2.76 | 203.38 / 172.84 / 402.31 |
+| 15 / clean | 100.00 / 100.00 / 100.00 | 100.00 / 100.00 / 100.00 | 4.53 / 2.84 / 4.66 | 4.36 / 3.17 / 3.92 | 780.91 / 441.14 / 460.97 |
+| 15 / RTT80 | 46.15 / 100.00 / 100.00 | 89.43 / 100.00 / 100.00 | 345.11 / 108.10 / 108.05 | 14,431.42 / 105.46 / 107.93 | 1,218.83 / 996.94 / 1,360.23 |
+| 15 / RTT200 | 17.57 / 99.48 / 99.08 | 30.27 / 100.00 / 100.00 | 639.94 / 264.67 / 265.45 | 25,261.18 / 272.10 / 394.55 | 2,183.93 / 1,391.86 / 1,888.53 |
+| 15 / random5 | 90.38 / 90.39 / 90.38 | 100.00 / 100.00 / 100.00 | 8.36 / 2.85 / 3.06 | 403.50 / 303.56 / 400.92 | 663.62 / 585.10 / 726.60 |
+| 15 / burst3 | 93.44 / 93.56 / 94.12 | 100.00 / 100.00 / 100.00 | 60.74 / 3.67 / 7.07 | 603.92 / 206.78 / 205.06 | 721.35 / 634.44 / 702.05 |
+| 15 / burst5 | 87.24 / 89.72 / 89.62 | 100.00 / 100.00 / 100.00 | 102.87 / 2.91 / 4.43 | 2,769.85 / 603.37 / 602.86 | 527.31 / 507.23 / 428.05 |
+| 15 / reorder | 78.10 / 100.00 / 100.00 | 99.96 / 100.00 / 100.00 | 311.27 / 88.59 / 88.83 | 3,167.53 / 88.60 / 88.76 | 1,274.04 / 968.26 / 1,107.12 |
+| 15 / slow | 100.00 / 100.00 / 99.03 | 100.00 / 100.00 / 100.00 | 6.10 / 2.72 / 4.99 | 5.21 / 2.88 / 735.09 | 754.01 / 584.30 / 549.41 |
+
+Join p99, pose delay variation (p99 absolute consecutive delay change in
+**send-sequence order** within a directed stream), and Linux netem drops are
+**direct / candidate**. Sampled UDP socket drops were zero in every focused
+pair. Replaying the retained application logs in send order reproduced the
+same numbers in all 24 measured arms, including the two slow controls. The
+JSON records the original run and per-arm log manifest hashes. The
+archived counter receipts predate terminal tags and cannot satisfy the
+revised counter-coverage gate; the archived performance verdict stays red.
+
+| Players / profile | Join p99 (ms) | Pose IPDV p99 (ms) | Netem drops |
+| --- | ---: | ---: | ---: |
+| 3 / clean | 176.51 / 200.29 | 0.23 / 2.77 | 0 / 0 |
+| 3 / RTT200 | 1,334.18 / 2,274.63 | 91.04 / 91.71 | 0 / 0 |
+| 3 / burst5 | 375.02 / 726.45 | 1.93 / 3.54 | 168 / 258 |
+| 15 / clean | 465.58 / 506.56 | 1.86 / 3.01 | 0 / 0 |
+| 15 / RTT80 | 1,407.83 / 2,080.77 | 41.12 / 40.52 | 0 / 174 |
+| 15 / RTT200 | 2,660.13 / 2,672.31 | 95.18 / 96.48 | 638 / 2,606 |
+| 15 / random5 | 1,179.45 / 2,116.33 | 1.99 / 1.36 | 3,548 / 5,154 |
+| 15 / burst3 | 1,669.32 / 1,242.57 | 1.98 / 5.88 | 1,990 / 3,099 |
+| 15 / burst5 | 1,184.43 / 2,197.17 | 1.98 / 2.93 | 3,555 / 5,440 |
+| 15 / reorder | 1,424.18 / 1,621.47 | 83.97 / 83.74 | 0 / 0 |
+| 15 / slow | 1,011.50 / 1,901.43 | 1.96 / 3.71 | 22,765 / 6,648 |
+
+**What remains worse:**
+
+- **RTT200, 15 players:** Pose p99 and p99.9 were within 1.1 ms of direct,
+  and chat delivery recovered to 100%. Gateway `drop_full` fell from a
+  historical median of 62,971 to seven (all rate drops); its max queue
+  depth fell from 32 to nine and no outbound frames expired. But chat p99
+  was 395 ms versus 272 ms direct, above the 340 ms focused limit, and
+  Linux netem counted 2,606 drops versus 638 direct. These counts include
+  different wire traffic; they are not application loss rates.
+- **Clean, 15 players:** Both paths delivered every offered pose and chat
+  copy, but the normal clean lane and the same-duration slow control both
+  failed the zero-`drop_full` budget. The normal lane's gateway recorded
+  1,662 `drop_full`, 1,660 of them rate drops, and the matched clean
+  control recorded 1,605 and 1,577 respectively. Helpers contributed a
+  further 8 and 12, all rate drops. The cumulative counts do not show
+  when they occurred; they do not justify raising the rate limit.
+- **Burst5, 15 players:** Join p99 was 2,197 ms versus 1,184 ms direct,
+  exceeding the `direct + 1,000 ms` budget by about 13 ms in this pair.
+  Pose delivery and chat p99 met their loss-profile limits. Under random5,
+  tuned chat p99 was 401 ms versus 304 ms direct but still within budget.
+- **Slow receiver, 15 players:** Unaffected chat p99 was 735 ms versus
+  2.88 ms direct and 4.08 ms in the candidate's full-duration clean
+  control, above the 250 ms limit. All chat copies to unaffected peers
+  arrived, but the fifth slice hit 1,406 ms p99 and the next fell back to
+  2.84 ms; there was no sustained rise across the six slices. The only
+  observed candidate netem drops were on the shaped egress. The shaped
+  receiver itself got 0.51% of offered chat copies versus 2.74% direct.
+  The focused run does not localize the unaffected chat spike.
+
+**Shutdown passed:** the shaped helper was observed exited with code 0
+about **763 ms** after TERM, with `stopped` and no forced kill. None of the
+other helpers or the gateway breached the original 8-second grace. The
+[time-to-exit probe before the fix](route-b-diagnosis.md#why-the-slow-helper-exceeds-8-seconds)
+saw the unbounded `wait_idle()` take 29.016 s, and the prior matrix had
+ten forced slow-helper kills. This is a fixed local shutdown bound,
+not a guarantee that a dropped Leave reached the remote relay.
+
+The focused screen uses the proposals below, treats `reorder` like the
+delay profiles, and sets clean/delay/reorder chat p99 at the larger of
+`direct + 25 ms` or `1.25 × direct`. These are screening thresholds, not
+approved release limits.
+
+## Prior matched qualification
+
 The [first paired workflow](https://github.com/scuba-sc/sc-mp/actions/runs/47780482941)
 was canceled because its candidate was superseded by review changes to status
 I/O, transport queue freshness, relay silence detection and lease timing.
@@ -136,10 +257,11 @@ fails setup, Join or recovery is reported separately, not discarded or counted
 as a zero-latency pass. Status messages below are emitted helper text; the lab
 does not claim a launcher or game showed them.
 
-The receipt retains p50/p90/p99/p99.9/max, per-stream RFC 3550 jitter, p99
-absolute consecutive delay change, expected/queued/delivered copies, sampled
-kernel queue highs/drops, client `QueueFull`, relay RSS, and candidate
-forwarder counters. A shaped receiver is separated from the other-to-other
+The historical receipt retains p50/p90/p99/p99.9/max, arrival-order per-stream
+RFC 3550 jitter and absolute delay variation, expected/queued/delivered copies,
+sampled kernel queue highs/drops, client `QueueFull`, relay RSS, and candidate
+forwarder counters. The send-sequence metric was not re-reduced for this
+historical matrix. A shaped receiver is separated from the other-to-other
 cohort. Kernel queue highs are lower bounds; transport counters and UDP
 observations do not expose the stock relay's internal Core queues. Those
 per-link measurements would need a separate telemetry draft. No throughput or

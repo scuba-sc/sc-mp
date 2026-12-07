@@ -6,6 +6,9 @@ edition = "2021"
 license = "GPL-3.0-only"
 publish = false
 
+[features]
+lab-diagnosis = []
+
 [dependencies]
 bytes = { workspace = true }
 quinn = { workspace = true }
