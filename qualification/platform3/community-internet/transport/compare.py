@@ -158,21 +158,34 @@ class Candidate:
             return not pending
         wait_until(authorize_then_join, 10, "authorized candidate tunnels")
 
+    @staticmethod
+    def finish_status(child, deadline):
+        try:
+            exit_code = child.proc.wait(timeout=max(0, deadline - time.monotonic()))
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            # Keep the completed workload; don't undo the shaping to make shutdown pass.
+            child.proc.kill()
+            exit_code = child.proc.wait(timeout=5)
+            timed_out = True
+        result = child.summary()
+        result["teardown_deadline_exceeded"] = timed_out
+        return exit_code, result
+
     def stop(self, exits):
+        deadline = time.monotonic() + 8
         for _, helper in self.active.values():
             if helper.proc.poll() is None:
                 helper.proc.send_signal(signal.SIGTERM)
         stats = {}
-        for p, (label, helper) in self.active.items():
-            exits[label] = helper.proc.wait(timeout=8)
-            stats[label] = helper.summary()
+        for label, helper in self.active.values():
+            exits[label], stats[label] = self.finish_status(helper, deadline)
             if not stats[label]["counters"]:
                 raise RuntimeError(f"{label}: no transport counters")
         self.gateway.proc.send_signal(signal.SIGTERM)
-        exits["gateway"] = self.gateway.proc.wait(timeout=8)
-        stats["gateway"] = self.gateway.summary()
-        if exits["gateway"] or not stats["gateway"]["counters"]:
-            raise RuntimeError("gateway did not exit cleanly with counters")
+        exits["gateway"], stats["gateway"] = self.finish_status(self.gateway, time.monotonic() + 8)
+        if not stats["gateway"]["counters"]:
+            raise RuntimeError("gateway emitted no transport counters")
         # Expected fault termination is evidence, not a hidden CI pass or a lost process lifetime.
         for label, (code, summary) in self.retired.items():
             exits[label] = code

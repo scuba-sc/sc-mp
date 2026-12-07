@@ -67,6 +67,9 @@ def extract(run):
             for key in ("queue_high_water_datagrams", "queue_high_water_bytes"):
                 result[f"{kind}_{key}"] = max(r[key] for r in counters)
             result[f"{kind}_resumes"] = sum(stage["resume_count"] for stage in stages)
+            teardown = [stage["teardown_deadline_exceeded"] for stage in stages if "teardown_deadline_exceeded" in stage]
+            if teardown:
+                result[f"{kind}_forced_teardown"] = sum(teardown)
             for key in ("dropped_lifecycle", "dropped_counters"):
                 if all("status_loss" in stage for stage in stages):
                     result[f"{kind}_status_{key}"] = sum(stage["status_loss"][key] for stage in stages)
