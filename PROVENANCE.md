@@ -78,6 +78,12 @@ diagnosis report and redacted observations in `docs/lab/` are original hosted
 lab output and analysis. No additional dependency or game material is
 distributed.
 
+`docs/lab/route-b-tune-summary.json` records the focused tuned comparison,
+reduced from exact-revision hosted receipts. Its source artifact hash and
+per-pair receipt hashes are included. The tuned transport and paired
+fixture changes are original GPL-3.0-only code using the same public
+interfaces, with no added dependency or game material.
+
 ## Outside contributions
 
 Code from anyone other than the maintainer is recorded here when it lands, under the terms in
