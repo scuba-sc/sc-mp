@@ -33,7 +33,41 @@ fn transport(incoming_control: bool) -> Arc<quinn::TransportConfig> {
         .mtu_discovery_config(None)
         .datagram_receive_buffer_size(Some(44_800))
         .datagram_send_buffer_size(QUINN_TX_BUFFER_BYTES);
+    #[cfg(feature = "lab-diagnosis")]
+    apply_lab_transport(&mut config);
     Arc::new(config)
+}
+
+#[cfg(feature = "lab-diagnosis")]
+fn apply_lab_transport(config: &mut quinn::TransportConfig) {
+    use quinn::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
+
+    // Pinned Quinn's default Cubic window is 10 * 1200 bytes.
+    const BASELINE_WINDOW: u64 = 12_000;
+    match route_b_wire::lab_variant() {
+        "buffer32" => {
+            config.datagram_send_buffer_size(32 * QUINN_TX_BUFFER_BYTES);
+        }
+        "newreno" => {
+            let mut controller = NewRenoConfig::default();
+            controller.initial_window(BASELINE_WINDOW);
+            config.congestion_controller_factory(Arc::new(controller));
+        }
+        "bbr" => {
+            let mut controller = BbrConfig::default();
+            controller.initial_window(BASELINE_WINDOW);
+            config.congestion_controller_factory(Arc::new(controller));
+        }
+        "iw32" => {
+            let mut controller = CubicConfig::default();
+            controller.initial_window(38_400);
+            config.congestion_controller_factory(Arc::new(controller));
+        }
+        "chat-stream" => {
+            config.max_concurrent_uni_streams(1u32.into());
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn gateway_config(

@@ -12,7 +12,7 @@ import signal
 import subprocess
 import time
 
-from baseline import (Child, COUNTS, PLAYER_PORT_BASE, PORT, PROFILES, checked, delta,
+from baseline import (Child, COUNTS, NS, PLAYER_PORT_BASE, PORT, PROFILES, checked, delta,
                       digest, duration, run_case, wait_until)
 SHARDS = 10
 REPETITIONS = range(1, 6)
@@ -24,8 +24,8 @@ STAT_FIELDS = ("rx_datagrams", "tx_datagrams", "drop_full", "drop_expired", "dro
 
 
 class Status(Child):
-    def __init__(self, *args):
-        super().__init__(*args)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.records = []
 
     def poll(self):
@@ -79,6 +79,10 @@ class Candidate:
     def __init__(self, args, topology, scratch, passfile, output, stack):
         self.top, self.output, self.stack = topology, output, stack
         self.link, self.probe = args.link, args.probe
+        self.lab_variant = getattr(args, "lab_variant", None)
+        self.lab_env = ({"PATH": os.environ["PATH"], "ROUTE_B_LAB_VARIANT": self.lab_variant}
+                        if self.lab_variant is not None else None)
+        self.lab_teardown = {} if self.lab_variant is not None else None
         self.dir = scratch / "link"
         self.dir.mkdir(mode=0o700)
         os.chown(self.dir, topology.uid, topology.gid)
@@ -121,7 +125,7 @@ class Candidate:
 
     def start_gateway(self, observed):
         self.gateway = Status(self.top, self.top.relay, "gateway", self.output, self.stack,
-                              self.link, "gateway", "--config", self.config)
+                              self.link, "gateway", "--config", self.config, env=self.lab_env)
         observed.processes["gateway"] = self.gateway.proc.pid
         def listening():
             self.gateway.require_live()
@@ -142,7 +146,7 @@ class Candidate:
                               expires_unix=self.lifetime))
         helper = Status(self.top, self.top.players[player], label, self.output, self.stack,
                         self.link, "player", "--invite-file", invite, "--local-port", str(self.port(player)),
-                        "--local-peer-port", str(PLAYER_PORT_BASE + player))
+                        "--local-peer-port", str(PLAYER_PORT_BASE + player), env=self.lab_env)
         self.active[player] = (label, helper)
         observed.processes[label] = helper.proc.pid
 
@@ -172,7 +176,59 @@ class Candidate:
         result["teardown_deadline_exceeded"] = timed_out
         return exit_code, result
 
+    def stop_lab_group(self, group, exits):
+        # Like the stock harness, signal all helpers together, then allow the
+        # gateway its own grace period after the helper phase completes.
+        phase_started = time.monotonic_ns()
+        original_deadline = phase_started + 8 * NS
+        pending = dict(group)
+        for label, child in group:
+            at = time.monotonic_ns() if child.proc.poll() is None else None
+            self.lab_teardown[label] = {"sigterm_at_ns": at, "original_deadline_ns": original_deadline,
+                                        "teardown_deadline_exceeded": False}
+            if at is not None:
+                child.proc.send_signal(signal.SIGTERM)
+
+        def collect_until(deadline):
+            while pending:
+                for label, child in list(pending.items()):
+                    code = child.proc.poll()
+                    if code is not None:
+                        exits[label] = code
+                        self.lab_teardown[label].update(exit_code=code, exit_observed_at_ns=time.monotonic_ns())
+                        del pending[label]
+                checked_at = time.monotonic_ns()
+                if not pending or checked_at >= deadline:
+                    return checked_at
+                time.sleep(min(0.02, (deadline - checked_at) / NS))
+
+        checked_at = collect_until(original_deadline)
+        for label in pending:
+            self.lab_teardown[label].update(teardown_deadline_exceeded=True,
+                                            original_deadline_checked_at_ns=checked_at)
+        if pending and self.lab_variant == "stop-probe":
+            extended_deadline = phase_started + 30 * NS
+            for label in pending:
+                self.lab_teardown[label]["extended_deadline_ns"] = extended_deadline
+            collect_until(extended_deadline)
+        for label, child in pending.items():
+            self.lab_teardown[label]["sigkill_at_ns"] = time.monotonic_ns()
+            child.proc.kill()
+        for label, child in pending.items():
+            exits[label] = child.proc.wait(timeout=5)
+            self.lab_teardown[label].update(exit_code=exits[label], exit_observed_at_ns=time.monotonic_ns())
+        return {label: {**child.summary(),
+                        "teardown_deadline_exceeded": self.lab_teardown[label]["teardown_deadline_exceeded"]}
+                for label, child in group}
+
     def stop(self, exits):
+        if self.lab_variant is not None:
+            stats = self.stop_lab_group(list(self.active.values()), exits)
+            stats.update(self.stop_lab_group([("gateway", self.gateway)], exits))
+            for label, (code, summary) in self.retired.items():
+                exits[label] = code
+                stats[label] = summary
+            return stats
         deadline = time.monotonic() + 8
         for _, helper in self.active.values():
             if helper.proc.poll() is None:

@@ -166,11 +166,11 @@ def finish(proc):
 
 
 class Child:
-    def __init__(self, topology, ns, label, output, stack, *args, commands=False):
+    def __init__(self, topology, ns, label, output, stack, *args, commands=False, env=None, cwd=None):
         self.path = output / f"{label}.log"
         with self.path.open("w", encoding="utf-8") as sink:
             self.proc = topology.launch(ns, *args, stdin=subprocess.PIPE if commands else subprocess.DEVNULL,
-                                        stdout=sink, stderr=subprocess.STDOUT)
+                                        stdout=sink, stderr=subprocess.STDOUT, env=env, cwd=cwd)
         stack.callback(finish, self.proc)
         self.events = set()
         self.read = stack.enter_context(self.path.open(encoding="utf-8"))
@@ -308,7 +308,7 @@ def summarize_queues(path, count):
                                                "max": max(x["rss_kib"] for x in rss), "samples": len(rss)}}
 
 
-def summarize_load(output, players, start, stop, recovered, mode, slow_peer, activated, reactivated):
+def summarize_load(output, players, start, stop, recovered, mode, slow_peer, activated, reactivated, issues=None):
     tx, rx = {}, defaultdict(list)
     lifecycle = defaultdict(dict)
     refusals = defaultdict(Counter)
@@ -404,7 +404,9 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
     deliveries = {cohort: {ch: summarize(cohort, ch) for ch in ("pose", "chat")}
                   for cohort in ("other_to_other", "to_slow", "from_slow")}
     if any(not deliveries["other_to_other"][ch]["deliveries"] for ch in ("pose", "chat")):
-        raise RuntimeError("no verified pose/chat forwarded between unaffected players")
+        if issues is None:
+            raise RuntimeError("no verified pose/chat forwarded between unaffected players")
+        issues.append("no_verified_unaffected_pose_or_chat")
     initial = {p: (lifecycle[p]["ready", 1] - activated[p]) / 1e6 for p in players}
     core_initial = {p: (lifecycle[p]["ready", 1] - lifecycle[p]["join", 1]) / 1e6 for p in players}
     durations = {}
@@ -418,8 +420,10 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
         durations[p] = {"restore_to_ready_ms": (events["ready", 2] - restore) / 1e6,
                         "join_to_ready_ms": (events["ready", 2] - reactivated[p]) / 1e6,
                         "core_join_to_ready_ms": (events["ready", 2] - events["join", 2]) / 1e6}
-    if mode == "clean" and any(deliveries["other_to_other"][ch]["delivery_ratio"] < 0.95 for ch in ("pose", "chat")):
-        raise RuntimeError("clean control delivered fewer than 95% of unaffected offered copies")
+    if mode == "clean" and any((deliveries["other_to_other"][ch]["delivery_ratio"] or 0) < 0.95 for ch in ("pose", "chat")):
+        if issues is None:
+            raise RuntimeError("clean control delivered fewer than 95% of unaffected offered copies")
+        issues.append("clean_unaffected_delivery_below_95_percent")
     return {"join_per_player_ms": initial, "join_ms": distribution(initial.values()), "reconnect_per_player": durations,
             "core_join_ms": distribution(core_initial.values()),
             "cohorts": deliveries, "send_outcomes": refusals, "application_old_pose_or_chat_rate_refusals": rejected,
@@ -430,7 +434,7 @@ def duration(profile):
     return {"slow": 120, "outage": 55, "restart": 35}.get(profile, 24)
 
 
-def run_case(args, output, profile, variant, seconds, candidate_factory=None):
+def run_case(args, output, profile, variant, seconds, candidate_factory=None, issues=None):
     output.mkdir()
     uid, gid = int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])
     with tempfile.TemporaryDirectory(prefix="sco-relay-lab-") as work, ExitStack() as stack:
@@ -452,8 +456,11 @@ def run_case(args, output, profile, variant, seconds, candidate_factory=None):
         candidate = None if variant != "candidate" else candidate_factory(args, topology, scratch, passfile, output, stack)
         with Observations(topology, output) as observed:
             def relay(epoch):
-                command = (args.relay, "--loopback", str(config)) if candidate else (args.relay, str(config))
-                child = Child(topology, topology.relay, f"relay-{epoch}", output, stack, *command)
+                # The diagnostic artifact must not contain the relay's startup path.
+                spec = str(config) if issues is None else config.name
+                command = (args.relay, "--loopback", spec) if candidate else (args.relay, spec)
+                child = Child(topology, topology.relay, f"relay-{epoch}", output, stack, *command,
+                              cwd=None if issues is None else scratch)
                 observed.processes["relay"] = child.proc.pid
                 wait_until(lambda: child.has("listening"), 10, f"relay epoch {epoch}")
                 return child
@@ -541,10 +548,12 @@ def run_case(args, output, profile, variant, seconds, candidate_factory=None):
                     raise RuntimeError(f"p{p} exited {code}")
             server.stop_relay()
             execution_exits["relay-2" if profile == "restart" else "relay-1"] = server.proc.returncode
-    workload = summarize_load(output, players, start, stop, recovered, profile, last, activated, reactivated)
+    workload = summarize_load(output, players, start, stop, recovered, profile, last, activated, reactivated, issues)
     queues = summarize_queues(output / "observations.jsonl", args.players)
     if profile == "slow" and queues["hops"][f"relay/p{last}"]["peak"]["packets"] == 0:
-        raise RuntimeError("no sampled occupancy on the slow receive link")
+        if issues is None:
+            raise RuntimeError("no sampled occupancy on the slow receive link")
+        issues.append("missing_slow_link_occupancy")
     return {"status": "measured", "profile": profile, "transport": variant, "players": args.players,
             "slow_cohort_player": last, "wireguard_handshakes": wg_handshakes, "egress_netem": topology.options,
             "load_start_ns": start, "load_stop_ns": stop, "faults": faults, "exit_codes": execution_exits,

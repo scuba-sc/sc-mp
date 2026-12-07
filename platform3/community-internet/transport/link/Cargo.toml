@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+lab-diagnosis = ["route-b-wire/lab-diagnosis"]
+
 [dependencies]
 getrandom.workspace = true
 hex.workspace = true

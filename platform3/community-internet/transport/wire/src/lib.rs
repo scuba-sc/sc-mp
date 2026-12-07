@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[cfg(feature = "lab-diagnosis")]
+mod diagnosis;
+#[cfg(feature = "lab-diagnosis")]
+mod lab_forward;
 mod forward;
 mod framing;
 mod status;
@@ -10,6 +14,8 @@ use std::io::Cursor;
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(feature = "lab-diagnosis")]
+pub use diagnosis::{check_lab_variant, lab_variant, LabPath, LabPathPhase, LabShutdownStage};
 pub use forward::forward;
 pub use status::{emit, emit_audit_unhealthy, flush_status};
 

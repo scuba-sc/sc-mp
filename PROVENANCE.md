@@ -68,6 +68,16 @@ fixture, pinned product binaries and Linux namespace controls. Results and the
 redacted measurement/failure summaries are recorded in `docs/lab/`. No
 additional third-party implementation or game material is distributed.
 
+The focused Route B diagnosis adds original GPL-3.0-only lab code in
+`transport/wire/src/{diagnosis,lab_forward}.rs` under
+`platform3/community-internet/`, in
+`qualification/platform3/community-internet/transport/diagnosis.py`, and in
+`.github/workflows/route-b-diagnosis.yml`. It uses public Quinn APIs, the
+pinned Core wire contract and the existing sc-mp pose/chat contracts. The
+diagnosis report and redacted observations in `docs/lab/` are original hosted
+lab output and analysis. No additional dependency or game material is
+distributed.
+
 ## Outside contributions
 
 Code from anyone other than the maintainer is recorded here when it lands, under the terms in

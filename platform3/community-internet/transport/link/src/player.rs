@@ -6,6 +6,8 @@ use std::{
 };
 
 use route_b_wire::{Failure, MIN_QUIC_DATAGRAM, Metrics, Reply, Request, emit, forward, read_control, write_control};
+#[cfg(feature = "lab-diagnosis")]
+use route_b_wire::{LabPath, LabPathPhase, LabShutdownStage};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{net::UdpSocket, time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at}};
@@ -210,12 +212,20 @@ async fn terminal_reason(read: &mut quinn::RecvStream) -> Failure {
     }
 }
 
-async fn report(metrics: &Metrics, invite: &Invite) -> Result<(), Failure> {
+async fn report(
+    metrics: &Metrics,
+    invite: &Invite,
+    #[cfg(feature = "lab-diagnosis")] lab_path: Option<&LabPath<'_>>,
+) -> Result<(), Failure> {
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
         metrics.emit(PEER_LABEL);
+        #[cfg(feature = "lab-diagnosis")]
+        if let Some(path) = lab_path {
+            path.sample(LabPathPhase::Periodic);
+        }
         invite.check_expiry()?;
     }
 }
@@ -321,24 +331,47 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
 
     loop {
         let Active { conn, mut terminal, ticket, relay_passphrase: _ } = active;
+        #[cfg(feature = "lab-diagnosis")]
+        let lab_path = LabPath::new(&conn, PEER_LABEL);
         emit(json!({"event":"ready", "resumed":resumed}));
         state("tunnel_ready");
         let reason = tokio::select! {
             biased;
             result = &mut stop => {
+                #[cfg(feature = "lab-diagnosis")]
+                if let Some(path) = &lab_path {
+                    path.player_shutdown(LabShutdownStage::Begin);
+                    path.sample(LabPathPhase::BeforeClose);
+                }
                 conn.close(CLOSE_LEAVE.into(), b"");
                 metrics.emit(PEER_LABEL);
                 state("stopped");
+                #[cfg(feature = "lab-diagnosis")]
+                if let Some(path) = &lab_path {
+                    path.player_shutdown(LabShutdownStage::Wait);
+                }
                 for endpoint in remote.endpoints.iter().flatten() {
                     endpoint.wait_idle().await;
+                }
+                #[cfg(feature = "lab-diagnosis")]
+                if let Some(path) = &lab_path {
+                    path.player_shutdown(LabShutdownStage::End);
+                    path.sample(LabPathPhase::AfterWait);
                 }
                 return result.map_err(|_| Failure::HandoffRefused);
             }
             reason = terminal_reason(&mut terminal) => reason,
             result = forward(&conn, &local, &metrics, Failure::HandoffRefused, None) =>
                 result.err().unwrap_or(Failure::NetworkLost),
-            result = report(&metrics, &invite) => result.err().unwrap_or(Failure::InviteExpired),
+            result = report(
+                &metrics, &invite,
+                #[cfg(feature = "lab-diagnosis")] lab_path.as_ref(),
+            ) => result.err().unwrap_or(Failure::InviteExpired),
         };
+        #[cfg(feature = "lab-diagnosis")]
+        if let Some(path) = &lab_path {
+            path.sample(LabPathPhase::Final);
+        }
         conn.close(CLOSE_ABORT.into(), b"");
         metrics.emit(PEER_LABEL);
         if reason != Failure::NetworkLost {
