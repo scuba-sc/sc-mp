@@ -26,6 +26,16 @@ pub(crate) fn valid_core(data: &[u8]) -> bool {
     body <= CORE_BODY_MAX && data.len() == CORE_HEADER + body + tag
 }
 
+// Consult only the public Core transport header and DATA reliability flag. Authentication,
+// channel policy, delivery and retransmissions still belong to Core.
+pub(crate) fn latency_sensitive(data: &[u8]) -> bool {
+    match data[5] {
+        6 => data.len() > CORE_HEADER + CORE_TAG && data[CORE_HEADER] & 1 != 0,
+        8 => false, // idle ping
+        _ => true,
+    }
+}
+
 // Epoch is the authenticated QUIC connection; sequences start at 1 in each direction.
 // Version (1), index (1), Core length (2, BE), sequence (8, BE), then fragment bytes.
 // The Core length uniquely determines whether there is a second fragment and its exact size.
@@ -126,20 +136,22 @@ impl Replay {
 pub(crate) struct Rate {
     credit: u64,
     last: Instant,
+    capacity: u64,
 }
 
 impl Rate {
     const TOKEN: u64 = 1_000_000_000;
-    const MAX: u64 = 64 * Self::TOKEN;
-
-    pub(crate) fn new(now: Instant) -> Self {
-        Self { credit: Self::MAX, last: now }
+    pub(crate) fn new(now: Instant, relay_fanout: bool) -> Self {
+        // One trusted relay can send concurrent membership traffic to each player. Allow its
+        // startup burst without raising the sustained rate or the untrusted player ingress cap.
+        let capacity = if relay_fanout { 512 } else { 64 } * Self::TOKEN;
+        Self { credit: capacity, last: now, capacity }
     }
 
     pub(crate) fn accept(&mut self, now: Instant) -> bool {
         let ns = now.duration_since(self.last).as_nanos();
         self.last = now;
-        self.credit = (u128::from(self.credit) + 256 * ns).min(u128::from(Self::MAX)) as u64;
+        self.credit = (u128::from(self.credit) + 256 * ns).min(u128::from(self.capacity)) as u64;
         if self.credit < Self::TOKEN {
             return false;
         }
@@ -157,11 +169,11 @@ pub(crate) struct Reassembly {
 }
 
 impl Reassembly {
-    pub(crate) fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant, relay_fanout: bool) -> Self {
         Self {
             pending: VecDeque::with_capacity(INCOMPLETE_MAX),
             replay: Replay::default(),
-            rate: Rate::new(now),
+            rate: Rate::new(now, relay_fanout),
             #[cfg(feature = "lab-diagnosis")]
             freshness: FRESHNESS,
         }
@@ -290,7 +302,7 @@ mod tests {
     fn reordered_fragments_deliver_once_and_duplicates_do_not_renew_lease() {
         let now = Instant::now();
         let mut stats = Counters::default();
-        let mut r = Reassembly::new(now);
+        let mut r = Reassembly::new(now, false);
         let data = core(CORE_MAX, 6);
         let frame = Encoded::new(1, &data);
         let second = frame.second.unwrap();
@@ -310,7 +322,7 @@ mod tests {
     fn conflicting_or_noncanonical_fragments_never_join() {
         let now = Instant::now();
         let mut stats = Counters::default();
-        let mut r = Reassembly::new(now);
+        let mut r = Reassembly::new(now, false);
         let frame = Encoded::new(1, &core(1100, 6));
         let other = Encoded::new(1, &core(1200, 6));
         let invalid = frame.first.slice(..frame.first.len() - 1);
@@ -327,7 +339,7 @@ mod tests {
     fn incomplete_overflow_and_expiry_retire_old_sequences() {
         let now = Instant::now();
         let mut stats = Counters::default();
-        let mut r = Reassembly::new(now);
+        let mut r = Reassembly::new(now, false);
         let data = core(1050, 6);
         for seq in 1..=17 {
             assert!(r.ingest(Encoded::new(seq, &data).first, now, &mut stats).is_none());
@@ -351,7 +363,7 @@ mod tests {
     #[test]
     fn rate_admits_burst_then_refills_exactly() {
         let now = Instant::now();
-        let mut rate = Rate::new(now);
+        let mut rate = Rate::new(now, false);
         for _ in 0..64 {
             assert!(rate.accept(now));
         }
@@ -360,5 +372,24 @@ mod tests {
         assert!(!rate.accept(now + Duration::from_millis(2)));
         assert!(rate.accept(now + Duration::from_nanos(3_906_250)));
         assert!(!rate.accept(now + Duration::from_nanos(3_906_250)));
+    }
+
+    #[test]
+    fn relay_burst_does_not_raise_player_ingress_or_refill() {
+        let now = Instant::now();
+        let mut relay = Rate::new(now, true);
+        let mut player = Rate::new(now, false);
+        for _ in 0..64 {
+            assert!(relay.accept(now));
+            assert!(player.accept(now));
+        }
+        assert!(!player.accept(now));
+        for _ in 64..512 {
+            assert!(relay.accept(now));
+        }
+        assert!(!relay.accept(now));
+        let next = now + Duration::from_nanos(3_906_250);
+        assert!(relay.accept(next));
+        assert!(!relay.accept(next));
     }
 }

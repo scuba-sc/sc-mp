@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::framing::{valid_core, Encoded, Rate, Reassembly, CORE_MAX, FRESHNESS};
+use crate::framing::{latency_sensitive, valid_core, Encoded, Rate, Reassembly, CORE_MAX, FRESHNESS};
 use crate::{Counters, Discard, Failure, Metrics, MIN_QUIC_DATAGRAM};
 use bytes::Bytes;
-use quinn::{Connection, SendDatagramError};
+use quinn::{Connection, SendDatagramError, Side};
 use std::collections::VecDeque;
 use std::future::{pending, Future};
 use std::io;
@@ -17,6 +17,7 @@ use crate::{lab_forward::{write_chat, ChatReader, Data, LabForward}, lab_variant
 const MAX_QUEUED: usize = 32;
 const MAX_QUEUED_BYTES: usize = 44_800;
 const QUINN_POLL: Duration = Duration::from_millis(1);
+const RELAY_PACKET_GAP: Duration = Duration::from_millis(1);
 
 struct Tx {
     remainder: Option<(Bytes, Instant)>,
@@ -120,6 +121,7 @@ struct Timed<T> {
     value: T,
     size: usize,
     expires: Instant,
+    protected: bool,
     #[cfg(feature = "lab-diagnosis")]
     pose: Option<(u64, u32)>,
 }
@@ -170,13 +172,27 @@ impl<T> Queue<T> {
         Some(true)
     }
 
+    #[cfg(any(test, feature = "lab-diagnosis"))]
     fn push(&mut self, value: T, size: usize, now: Instant, counters: &mut Counters) {
+        self.push_protected(value, size, now, counters, false);
+    }
+
+    fn push_protected(&mut self, value: T, size: usize, now: Instant, counters: &mut Counters, protected: bool) {
         self.expire(now, counters);
         while self.frames.len() == MAX_QUEUED || self.bytes + size > MAX_QUEUED_BYTES {
-            let _ = self.pop();
             counters.discard(Discard::Full, 1);
+            // Fresh pose traffic must not evict a pending control or reliable frame. If all
+            // entries are protected, keep the earliest pending units to unblock Core's streams.
+            if self.front().is_some_and(|entry| !entry.protected) {
+                self.pop();
+            } else if let Some(i) = self.frames.iter().position(|entry| !entry.protected) {
+                self.bytes -= self.frames.remove(i).unwrap().size;
+            } else {
+                return;
+            }
         }
         self.insert(value, size, now);
+        self.frames.back_mut().unwrap().protected = protected;
         self.high(counters);
     }
 
@@ -186,7 +202,7 @@ impl<T> Queue<T> {
         #[cfg(not(feature = "lab-diagnosis"))]
         let freshness = FRESHNESS;
         self.frames.push_back(Timed {
-            value, size, expires: now + freshness,
+            value, size, expires: now + freshness, protected: false,
             #[cfg(feature = "lab-diagnosis")]
             pose: None,
         });
@@ -364,8 +380,13 @@ pub async fn forward(
     }
 
     let now = Instant::now();
+    let relay_fanout = conn.side() == Side::Server;
     #[cfg(feature = "lab-diagnosis")]
     let variant = lab_variant();
+    #[cfg(feature = "lab-diagnosis")]
+    let production = variant == "off";
+    #[cfg(not(feature = "lab-diagnosis"))]
+    let production = true;
     #[cfg(feature = "lab-diagnosis")]
     let freshness = match variant {
         "deadline1rtt" => conn.rtt().clamp(Duration::from_millis(25), Duration::from_secs(1)),
@@ -374,7 +395,7 @@ pub async fn forward(
     };
     let mut path = Path {
         outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(conn)?,
-        fragments: Reassembly::new(now), metrics,
+        fragments: Reassembly::new(now, production && !relay_fanout), metrics,
         #[cfg(feature = "lab-diagnosis")]
         lab: (variant != "off").then(|| Box::new(LabForward::new(conn, udp_reply_timeout.is_some(), now))),
         #[cfg(feature = "lab-diagnosis")]
@@ -388,9 +409,11 @@ pub async fn forward(
         path.inbound.freshness = freshness;
         path.fragments.diagnose_with_freshness(freshness);
     }
-    let mut rate = Rate::new(now);
+    let mut rate = Rate::new(now, production && relay_fanout);
     let mut seq = 0u64;
     let mut awaiting_reply: Option<Instant> = None;
+    let pace_relay = production && relay_fanout;
+    let mut relay_send_at = now;
     // Use one extra byte so an oversized UDP datagram cannot pass the 1,400-byte check even on
     // platforms that report only the bytes copied into the application buffer.
     let mut udp_buf = [0; CORE_MAX + 1];
@@ -436,7 +459,15 @@ pub async fn forward(
                     result = conn.read_datagram() => Event::QuinnRead(result),
                     result = async {
                         let item = to_udp.unwrap();
-                        before(item.expires, udp.send(&item.value)).await
+                        before(item.expires, async {
+                            // A recovered link can release a burst of old reliable units to
+                            // the relay. Spread that peer's writes so every other tunnel does
+                            // not inherit the burst through the relay's fan-out.
+                            if pace_relay && relay_send_at > Instant::now() {
+                                sleep_until(relay_send_at).await;
+                            }
+                            udp.send(&item.value).await
+                        }).await
                     }, if to_udp.is_some() => Event::UdpWrite(result),
                     _ = deadline(expiry) => Event::Timer,
                     $($additional)*
@@ -472,13 +503,22 @@ pub async fn forward(
                 } else {
                     awaiting_reply = None;
                     #[cfg(feature = "lab-diagnosis")]
-                    let data = path.lab.as_mut().map_or(Data::Other, |lab| lab.inspect(&udp_buf[..n], true));
+                    let data = path.lab.as_mut().map(|lab| lab.inspect(&udp_buf[..n], true));
                     if rate.accept(now) {
                         seq = seq.checked_add(1).ok_or(Failure::NetworkLost)?;
-                        #[cfg(not(feature = "lab-diagnosis"))]
-                        path.outbound.push(Encoded::new(seq, &udp_buf[..n]), n, now, up);
                         #[cfg(feature = "lab-diagnosis")]
-                        path.send_chat_or_datagram(data, seq, &udp_buf[..n], now, up);
+                        let handled = if let Some(data) = data {
+                            path.send_chat_or_datagram(data, seq, &udp_buf[..n], now, up);
+                            true
+                        } else {
+                            false
+                        };
+                        #[cfg(not(feature = "lab-diagnosis"))]
+                        let handled = false;
+                        if !handled {
+                            let frame = &udp_buf[..n];
+                            path.outbound.push_protected(Encoded::new(seq, frame), n, now, up, latency_sensitive(frame));
+                        }
                     } else {
                         up.discard(Discard::Rate, 1);
                     }
@@ -500,7 +540,8 @@ pub async fn forward(
                         lab.inspect(&frame, false);
                     }
                     let size = frame.len();
-                    path.inbound.push(frame, size, now, down);
+                    let protected = production && latency_sensitive(&frame);
+                    path.inbound.push_protected(frame, size, now, down, protected);
                 }
             }
             Event::QuinnRead(Err(_)) => return Err(Failure::NetworkLost),
@@ -540,6 +581,9 @@ pub async fn forward(
                     lab.udp_output.add(size);
                 }
                 down.tx_datagrams = down.tx_datagrams.saturating_add(1);
+                if pace_relay {
+                    relay_send_at = now + RELAY_PACKET_GAP;
+                }
                 if awaiting_reply.is_none() {
                     awaiting_reply = udp_reply_timeout.map(|limit| now + limit);
                 }
@@ -586,6 +630,33 @@ mod tests {
         assert_eq!(stats.queue_high_water_bytes, 44_800);
     }
 
+    #[test]
+    fn poses_cannot_evict_older_control_or_reliable_frames() {
+        let now = Instant::now();
+        let mut stats = Counters::default();
+        let mut q = Queue::new();
+        q.push_protected(0, CORE_MAX, now, &mut stats, true);
+        for id in 1..MAX_QUEUED {
+            q.push(id, CORE_MAX, now, &mut stats);
+        }
+        q.push_protected(MAX_QUEUED, CORE_MAX, now, &mut stats, true);
+        assert_eq!(q.pop().unwrap().value, 0);
+        assert_eq!(q.pop().unwrap().value, 2);
+        assert_eq!(q.frames.back().unwrap().value, MAX_QUEUED);
+        assert_eq!(stats.drop_full, 1);
+
+        let mut q = Queue::new();
+        for id in 0..MAX_QUEUED {
+            q.push_protected(id, CORE_MAX, now, &mut stats, true);
+        }
+        q.push(MAX_QUEUED, CORE_MAX, now, &mut stats);
+        q.push_protected(MAX_QUEUED + 1, CORE_MAX, now, &mut stats, true);
+        assert_eq!(q.bytes, MAX_QUEUED_BYTES);
+        assert_eq!(q.pop().unwrap().value, 0);
+        assert_eq!(q.frames.back().unwrap().value, MAX_QUEUED - 1);
+        assert_eq!(stats.drop_full, 3);
+    }
+
     #[tokio::test]
     async fn closing_with_fragment_in_flight_counts_one_discard() {
         use quinn::rustls::{pki_types::PrivatePkcs8KeyDer, RootCertStore};
@@ -613,7 +684,7 @@ mod tests {
             let metrics = Metrics::default();
             let mut path = Path {
                 outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(&conn).unwrap(),
-                fragments: Reassembly::new(now), metrics: &metrics,
+                fragments: Reassembly::new(now, false), metrics: &metrics,
                 #[cfg(feature = "lab-diagnosis")]
                 lab: None,
                 #[cfg(feature = "lab-diagnosis")]

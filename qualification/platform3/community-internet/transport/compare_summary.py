@@ -8,9 +8,9 @@ from pathlib import Path
 import statistics
 
 from baseline import COUNTS, NS, PROFILES, digest, distribution, duration
-from compare import COUNTER_STAGES, FOCUSED, REPETITIONS, STAT_FIELDS, TEARDOWN_GRACE_S, counter_scope, counter_stage
+from compare import (COUNTER_STAGES, FOCUSED, FULL_LANES, PAIR_LANES, REPETITIONS, ROUTE_ORDERS, STAT_FIELDS,
+                     TEARDOWN_GRACE_S, counter_scope, counter_stage, order_for_repeat)
 
-LANES = ("direct", "candidate")
 LOSS = ("random1", "random3", "random5", "burst1", "burst3", "burst5")
 DELAY = ("clean", "rtt20", "rtt80", "rtt200", "reorder")
 FAULT = ("outage", "restart")
@@ -95,14 +95,14 @@ def grouped(records):
     return {key: spread(vals) for key, vals in results.items()}
 
 
-def differences(pair):
-    return {key: pair["candidate"][key] - val for key, val in pair["direct"].items()
+def differences(pair, reference="direct"):
+    return {key: pair["candidate"][key] - val for key, val in pair[reference].items()
             if val is not None and pair["candidate"].get(key) is not None}
 
 
 def lane_view(run):
-    keys = ("status", "issues", "exception", "detail", "duration_s", "exit_codes",
-            "observed_ready_players", "join_evidence_error")
+    keys = ("status", "issues", "exception", "detail", "reason", "duration_s", "exit_codes",
+            "observed_ready_players", "join_evidence_error", "wireguard_handshakes")
     view = {key: run[key] for key in keys if key in run}
     if run["status"] == "measured":
         view["observed_ready_players"] = sorted(int(p) for p in run["workload"]["join_per_player_ms"])
@@ -160,7 +160,7 @@ def check_forwarding(state, name, gateway, failures):
     return len(latest), len(ready) - len(latest)
 
 
-def check_pair(cell, raw):
+def check_pair(cell, raw, lanes=PAIR_LANES):
     def limit(name, actual, bound, units, reference=None):
         passed = actual is not None and bound is not None and actual <= bound
         cell["checks"].append({"name": name, "actual": actual, "limit": bound, "reference": reference,
@@ -180,7 +180,8 @@ def check_pair(cell, raw):
         joined = (set(map(int, run["workload"]["join_per_player_ms"])) if measured
                   else set(run.get("observed_ready_players", [])))
         if not measured:
-            cell["failures"].append(f"{label}: {run['status']} ({run.get('detail', 'no detail')})")
+            reason = run.get("detail") or run.get("reason", "no detail")
+            cell["failures"].append(f"{label}: {run['status']} ({reason})")
             if "observed_ready_players" in run and joined != player_ids:
                 ready = len(joined)
                 cell["failures"].append(f"{label}: only {ready}/{cell['players']} initial Joins observed")
@@ -249,6 +250,8 @@ def check_pair(cell, raw):
             if (run.get("duration_s") != seconds or run["load_stop_ns"] - run["load_start_ns"] != seconds * NS or
                     run.get("profile") != profile or run.get("players") != cell["players"] or run.get("transport") != lane):
                 cell["failures"].append(f"{label}: workload identity/duration mismatch")
+            if lane == "wireguard" and run.get("wireguard_handshakes") != cell["players"]:
+                cell["failures"].append(f"{label}: incomplete WireGuard handshakes")
             if joined != player_ids or run["workload"]["join_ms"]["n"] != cell["players"]:
                 cell["failures"].append(f"{label}: incomplete full-capacity Join")
             for process, code in run["exit_codes"].items():
@@ -285,10 +288,15 @@ def check_pair(cell, raw):
             limit("restore-to-ready p99", candidate.get("rejoin_restore_to_ready_p99_ms"), 3000, "ms")
 
     profile = cell["profile"]
-    direct, candidate = (inspect(raw.get(lane), lane, lane, profile) for lane in LANES)
+    direct, candidate = (inspect(raw.get(lane), lane, lane, profile) for lane in PAIR_LANES)
+    if "wireguard" in lanes:
+        inspect(raw.get("wireguard"), "wireguard", "wireguard", profile)
     compare_paths(profile, direct, candidate)
     if profile == "slow":
-        first, second = (inspect(raw.get(lane, {}).get("matched_clean"), lane, f"{lane}/control", "clean") for lane in LANES)
+        first, second = (inspect(raw.get(lane, {}).get("matched_clean"), lane, f"{lane}/control", "clean")
+                         for lane in PAIR_LANES)
+        if "wireguard" in lanes:
+            inspect(raw.get("wireguard", {}).get("matched_clean"), "wireguard", "wireguard/control", "clean")
         compare_paths("clean", first, second, "matched clean: ")
         for channel in ("pose", "chat"):
             compare_delivery(f"unaffected slow {channel} delivery vs candidate clean", candidate, second, channel, 1)
@@ -298,46 +306,69 @@ def receipt_identity(row):
     return {key: row[key] for key in ("head", "core", "runner", "inputs_sha256")}
 
 
-def reduce_focused(sources, identity):
-    expected = tuple(cell for shard in FOCUSED for cell in shard)
-    result = {"schema": 1, **identity, "mode": "focused", "budget_status": "proposed_not_owner_accepted",
-              "timed_recovery": "not_assessed_in_focused_profiles", "receipt_errors": [], "cells": []}
+def qualification_gate(sources, identity, expected, mode, route_order=None, input_error=None):
+    lanes = FULL_LANES if route_order else PAIR_LANES
+    result = {"schema": 1, **identity, "mode": mode, "budget_status": "proposed_not_owner_accepted",
+              "receipt_errors": [], "cells": []}
+    if route_order:
+        result["route_order"] = route_order
+    if input_error:
+        result["receipt_errors"].append(input_error)
+        sources = ()
+    expected_keys = set(expected)
     traces = {}
     for path in sources:
         try:
             row = json.loads(path.read_text(encoding="utf-8"))
             key = row["players"], row["profile"], row["repeat"]
-            if key not in expected or key in traces:
+            if key not in expected_keys or key in traces:
                 raise ValueError(f"unexpected or duplicate pair {key}")
-            if (row["schema"] != 1 or row.get("mode") != "focused" or receipt_identity(row) != identity or
-                    not isinstance(row["runs"], dict) or not set(row["runs"]).issubset(LANES)):
+            if (row["schema"] != 1 or row.get("mode") != mode or receipt_identity(row) != identity or
+                    not isinstance(row["runs"], dict) or not set(row["runs"]).issubset(lanes)):
                 raise ValueError(f"unbound or invalid pair {key}")
+            if row.get("route_order") != route_order or (
+                    route_order and tuple(row["lane_order"]) != order_for_repeat(route_order, key[2])):
+                raise ValueError(f"unexpected full matrix route order for {key}")
             traces[key] = row, digest(path)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             result["receipt_errors"].append(f"{path.parent.name}: {detail}")
     for players, profile, repeat in expected:
         key = players, profile, repeat
-        cell = dict(players=players, profile=profile, repeat=repeat, checks=[], failures=[])
+        cell = dict(players=players, profile=profile, repeat=repeat, checks=[], failures=[], status="not_assessed")
+        if route_order:
+            cell["lane_order"] = order_for_repeat(route_order, repeat)
+        for lane in lanes:
+            cell[lane] = {"status": "not_assessed", "metrics": {}}
         result["cells"].append(cell)
         if key not in traces:
             cell["failures"].append("missing exact-head pair receipt")
             continue
         row, sha = traces[key]
-        cell.update(receipt_sha256=sha, kernel=row["kernel"], tc=row["tc"])
-        for lane in LANES:
-            run = row["runs"].get(lane)
+        cell.update(receipt_sha256=sha, kernel=row.get("kernel"), tc=row.get("tc"))
+        for lane, run in row["runs"].items():
             try:
-                cell[lane] = lane_view(run) if run else {"status": "not_assessed", "metrics": {}}
+                cell[lane] = lane_view(run)
             except (KeyError, TypeError, ValueError) as exc:
                 cell[lane] = {"status": "invalid", "metrics": {}, "detail": str(exc)}
                 cell["failures"].append(f"{lane}: invalid workload evidence ({exc})")
-        cell["candidate_minus_direct"] = differences({lane: cell[lane]["metrics"] for lane in LANES})
+        metrics = {lane: cell[lane]["metrics"] for lane in lanes}
+        cell["candidate_minus_direct"] = differences(metrics)
+        if route_order:
+            cell["candidate_minus_wireguard"] = differences(metrics, "wireguard")
         try:
-            check_pair(cell, row["runs"])
+            check_pair(cell, row["runs"], lanes)
         except (KeyError, ValueError, TypeError) as exc:
             cell["failures"].append(f"invalid workload evidence: {exc}")
+        cell["status"] = "failed" if cell["failures"] else "passed"
     result["passed"] = not (result["receipt_errors"] or any(cell["failures"] for cell in result["cells"]))
+    return result
+
+
+def reduce_focused(sources, identity, input_error=None):
+    expected = tuple(cell for shard in FOCUSED for cell in shard)
+    result = qualification_gate(sources, identity, expected, "focused", input_error=input_error)
+    result["timed_recovery"] = "not_assessed_in_focused_profiles"
     return result
 
 
@@ -351,70 +382,96 @@ def gate_table(summary):
               "Slow-profile p99 slices are evidence for review; no numeric sustained-growth limit was proposed.", ""]
     if summary["mode"] == "focused":
         result.extend(("Timed recovery is not sampled by the focused profiles. The functional recovery/refusal job is",
-                       "a separate precondition; the 3 s restore-to-ready p99 is evaluated in the full matrix.", ""))
-    result.extend(("| Players | Profile | Repeat | Result | Reasons |", "| ---: | --- | ---: | --- | --- |"))
+                       "separate; the 3 s restore-to-ready p99 is evaluated in the full matrix.", ""))
+    lanes = FULL_LANES if summary.get("route_order") else PAIR_LANES
+    if summary.get("route_order"):
+        result.extend((f"Full-matrix order selector: {summary['route_order']}.",
+                       "WireGuard is a matched reference. Candidate thresholds still use direct UDP.", ""))
+    headers = ["Players", "Profile", "Repeat", *lanes, "Result", "Reasons"]
+    result.extend(("| " + " | ".join(headers) + " |",
+                   "| " + " | ".join(("---:", "---", "---:", *("---" for _ in lanes), "---", "---")) + " |"))
     for cell in summary["cells"]:
-        failures = cell["failures"]
-        result.append(f"| {cell['players']} | {cell['profile']} | {cell['repeat']} | "
-                      f"{'FAIL' if failures else 'PASS'} | {'; '.join(map(escape, failures)) or '-'} |")
-    result.extend(f"- {error}" for error in summary.get("receipt_errors", []))
+        row = [cell["players"], cell["profile"], cell["repeat"], *(cell[lane]["status"] for lane in lanes),
+               {"passed": "PASS", "failed": "FAIL", "not_assessed": "NOT ASSESSED"}[cell["status"]],
+               "; ".join(cell["failures"]) or "-"]
+        result.append("| " + " | ".join(map(escape, row)) + " |")
+    if summary.get("receipt_errors"):
+        result.extend(("", "Receipt errors:"))
+        result.extend(f"- {escape(error)}" for error in summary["receipt_errors"])
     return "\n".join(result) + "\n"
 
-def reduce_receipts(sources, identity=None):
-    expected = {(n, profile, rep) for n in COUNTS for profile in PROFILES for rep in REPETITIONS}
+
+def profile_cell(cases, lanes):
+    first = cases[0]
+    samples, deltas, failures, signals = defaultdict(list), defaultdict(list), defaultdict(Counter), defaultdict(Counter)
+    for case in cases:
+        pair = {}
+        for lane in lanes:
+            view = case[lane]
+            if view["status"] == "measured":
+                pair[lane] = view["metrics"]
+                samples[lane].append(pair[lane])
+                for state in (view.get("candidate_processes") or {}).values():
+                    for event in state.get("failure_status", []):
+                        signals[lane][event["reason"]] += 1
+            else:
+                detail = view.get("detail") or view.get("reason") or view["status"]
+                failures[lane][detail] += 1
+        if "candidate" in pair:
+            for reference in ("direct", "wireguard"):
+                if reference in pair:
+                    deltas[reference].append(differences(pair, reference))
+    return {"players": first["players"], "profile": first["profile"],
+            "receipt_sha256_by_repeat": [case.get("receipt_sha256") for case in cases],
+            "measured": {lane: len(samples[lane]) for lane in lanes},
+            **{lane: grouped(samples[lane]) for lane in lanes},
+            **{f"candidate_minus_{lane}": grouped(deltas[lane]) for lane in lanes if lane != "candidate"},
+            "lane_failures": failures, "emitted_failure_counts": signals}
+
+
+def reduce_receipts(sources, identity=None, route_order=None, input_error=None):
+    expected = tuple((n, profile, rep) for n in COUNTS for profile in PROFILES for rep in REPETITIONS)
+    lanes = FULL_LANES if route_order else PAIR_LANES
+    if identity is not None:
+        gate = qualification_gate(sources, identity, expected, "qualified-full", route_order, input_error)
+        result = {key: gate[key] for key in ("mode", "budget_status", "passed")}
+        if route_order:
+            result["route_order"] = route_order
+        cases = gate["cells"]
+        result["gate"] = {"cells": cases, "receipt_errors": gate["receipt_errors"]}
+    else:
+        identity, cases = historical_cases(sources, set(expected))
+        result = {}
+    repeats = len(REPETITIONS)
+    result.update(schema=1, head=identity["head"], core=identity["core"], hosted_run=identity["runner"],
+                  inputs_sha256=identity["inputs_sha256"], repetitions_per_cell=repeats,
+                  cells=[profile_cell(cases[i:i + repeats], lanes) for i in range(0, len(cases), repeats)])
+    return result
+
+
+def historical_cases(sources, expected):
     traces = {}
     input_identities = set()
     for path in sources:
         row = json.loads(path.read_text(encoding="utf-8"))
-        if row["schema"] != 1 or not isinstance(row["runs"], dict) or set(row["runs"]) != set(LANES):
+        if row["schema"] != 1 or not isinstance(row["runs"], dict) or set(row["runs"]) != set(PAIR_LANES):
             raise ValueError(f"invalid paired receipt: {path.parent.name}")
         expected_key = row["players"], row["profile"], row["repeat"]
         if expected_key not in expected or expected_key in traces:
             raise ValueError(f"unexpected or duplicate repetition: {expected_key}")
-        if identity and (row.get("mode") != "qualified-full" or receipt_identity(row) != identity):
-            raise ValueError(f"unbound full matrix pair: {expected_key}")
         traces[expected_key] = (row["runs"], digest(path))
         input_identities.add((row["head"], row["core"], row["runner"], tuple(sorted(row["inputs_sha256"].items()))))
     if len(input_identities) != 1 or set(traces) != expected:
         raise ValueError(f"incomplete or mixed-source matrix; missing {sorted(expected - set(traces))}")
     head, core, run_url, binaries = input_identities.pop()
-    result = {"schema": 1, "head": head, "core": core, "hosted_run": run_url, "inputs_sha256": dict(binaries),
-              "repetitions_per_cell": len(REPETITIONS), "cells": []}
-    if identity:
-        result.update(mode="qualified-full", budget_status="proposed_not_owner_accepted", gate={"cells": []})
+    cases = []
     for n in COUNTS:
         for name in PROFILES:
-            lanes, deltas, hashes = defaultdict(list), [], []
-            failures = defaultdict(Counter)
-            signals = defaultdict(Counter)
             for rep in REPETITIONS:
                 runs, sha = traces[n, name, rep]
-                hashes.append(sha)
-                if identity:
-                    case = dict(players=n, profile=name, repeat=rep, checks=[], failures=[], receipt_sha256=sha)
-                    check_pair(case, runs)
-                    result["gate"]["cells"].append(case)
-                pair = {}
-                for kind, run in runs.items():
-                    if run["status"] == "measured":
-                        pair[kind] = extract(run)
-                        lanes[kind].append(pair[kind])
-                        if kind == "candidate":
-                            for state in run["candidate"].values():
-                                for event in state.get("failure_status", []):
-                                    signals[kind][event["reason"]] += 1
-                    else:
-                        failures[kind][run["detail"]] += 1
-                if len(pair) == 2:
-                    deltas.append(differences(pair))
-            result["cells"].append({"players": n, "profile": name, "receipt_sha256_by_repeat": hashes,
-                                    "measured": {lane: len(lanes[lane]) for lane in LANES},
-                                    "direct": grouped(lanes["direct"]), "candidate": grouped(lanes["candidate"]),
-                                    "candidate_minus_direct": grouped(deltas), "lane_failures": failures,
-                                    "emitted_failure_counts": signals})
-    if identity:
-        result["passed"] = not any(cell["failures"] for cell in result["gate"]["cells"])
-    return result
+                cases.append(dict(players=n, profile=name, repeat=rep, receipt_sha256=sha,
+                                  **{lane: lane_view(run) for lane, run in runs.items()}))
+    return dict(head=head, core=core, runner=run_url, inputs_sha256=dict(binaries)), cases
 
 
 def profile_tables(summary):
@@ -422,7 +479,9 @@ def profile_tables(summary):
     names = ("join_p50_ms", "other_to_other_pose_p99_ms", "other_to_other_chat_p99_ms",
              "other_to_other_pose_delivery_ratio", "other_to_other_chat_delivery_ratio")
 
-    def pair(cell, key):
+    lanes = FULL_LANES if summary.get("route_order") else PAIR_LANES
+
+    def paths(cell, key):
         def fmt(lane):
             values = cell[lane].get(key)
             if values is None:
@@ -430,26 +489,26 @@ def profile_tables(summary):
             scale = 100 if key.endswith("_ratio") else 1
             mid, lo, hi = (values[k] * scale for k in ("median", "min", "max"))
             return f"{mid:.2f} [{lo:.2f}–{hi:.2f}]"
-        return f"{fmt('direct')} → {fmt('candidate')}"
+        return " / ".join(fmt(lane) for lane in lanes)
 
-    result = ["Values are median [min–max] across repetitions, direct → candidate.",
+    result = [f"Values are median [min–max] across repetitions, {' / '.join(lanes)}.",
               "Times are ms; delivery columns are percentages. A dash means no measured sample.", ""]
     for n in COUNTS:
         result.extend((f"### {n} players", "",
-                       "| Profile | Runs D/C | Join p50 | Pose p99 | Chat p99 | Pose delivery | Chat delivery |",
+                       "| Profile | Runs | Join p50 | Pose p99 | Chat p99 | Pose delivery | Chat delivery |",
                        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"))
         for cell in summary["cells"]:
             if cell["players"] == n:
                 counts = cell["measured"]
-                result.append("| " + " | ".join((cell["profile"], f"{counts['direct']}/{counts['candidate']}",
-                                                 *(pair(cell, key) for key in names))) + " |")
+                result.append("| " + " | ".join((cell["profile"], "/".join(str(counts[lane]) for lane in lanes),
+                                                 *(paths(cell, key) for key in names))) + " |")
         result.append("")
     result.extend(("### Restore-to-ready", "",
                    "Values use the slowest applicable player in each run; imposed outage is excluded.", "",
                    "| Players | Fault | Restore-to-ready (ms) |", "| ---: | --- | ---: |"))
     for cell in summary["cells"]:
         if cell["profile"] in ("outage", "restart"):
-            result.append(f"| {cell['players']} | {cell['profile']} | {pair(cell, 'rejoin_restore_to_ready_ms_max')} |")
+            result.append(f"| {cell['players']} | {cell['profile']} | {paths(cell, 'rejoin_restore_to_ready_ms_max')} |")
     return "\n".join(result) + "\n"
 
 
@@ -464,17 +523,25 @@ def main():
     parser.add_argument("--head")
     parser.add_argument("--core")
     parser.add_argument("--runner")
-    parser.add_argument("--checksums", type=Path)
+    parser.add_argument("--route-order", choices=ROUTE_ORDERS)
+    build = parser.add_mutually_exclusive_group()
+    build.add_argument("--checksums", type=Path)
+    build.add_argument("--input-error")
     args = parser.parse_args()
+    if args.route_order and not args.qualify_full:
+        parser.error("--route-order requires --qualify-full")
     identity = None
     if args.focused or args.qualify_full:
-        if not all((args.head, args.core, args.runner, args.checksums)):
-            parser.error("qualification requires --head, --core, --runner and --checksums")
-        manifest = {name: sha for sha, name in map(str.split, args.checksums.read_text(encoding="ascii").splitlines())}
-        identity = {"head": args.head, "core": args.core, "runner": args.runner,
-                    "inputs_sha256": {key: manifest[name] for key, name in INPUT_FILES.items()}}
+        if not all((args.head, args.core, args.runner, args.checksums or args.input_error)):
+            parser.error("qualification requires --head, --core, --runner and one of --checksums or --input-error")
+        binaries = {}
+        if args.checksums:
+            manifest = {name: sha for sha, name in map(str.split, args.checksums.read_text(encoding="ascii").splitlines())}
+            binaries = {key: manifest[name] for key, name in INPUT_FILES.items()}
+        identity = {"head": args.head, "core": args.core, "runner": args.runner, "inputs_sha256": binaries}
     sources = sorted(args.inputs.rglob("pair.json"))
-    result = reduce_focused(sources, identity) if args.focused else reduce_receipts(sources, identity)
+    result = (reduce_focused(sources, identity, args.input_error) if args.focused else
+              reduce_receipts(sources, identity, args.route_order, args.input_error))
     with args.out.open("x", encoding="utf-8") as out:
         out.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
     if args.markdown_out:
@@ -484,7 +551,7 @@ def main():
             else:
                 out.write(profile_tables(result))
                 if args.qualify_full:
-                    out.write("\n" + gate_table({"mode": result["mode"], **result["gate"]}))
+                    out.write("\n" + gate_table(result | result["gate"]))
     if identity and not result["passed"]:
         raise SystemExit("Proposed Route B budgets failed; inspect JSON and the gate table")
 
