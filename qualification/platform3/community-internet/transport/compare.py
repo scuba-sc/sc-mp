@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+from itertools import product
 import os
 from pathlib import Path
 import secrets
@@ -13,6 +14,8 @@ import time
 
 from baseline import (Child, COUNTS, PLAYER_PORT_BASE, PORT, PROFILES, checked, delta,
                       digest, duration, run_case, wait_until)
+SHARDS = 10
+REPETITIONS = range(1, 6)
 
 GATEWAY_PORT = 64300
 HELPER_PORT = 64400
@@ -170,13 +173,29 @@ class Candidate:
         return stats
 
 
-def args_for_pair():
+def schedule():
+    """Balance by nominal netem workload, never overlap cells on a runner."""
+    jobs = [[] for _ in range(SHARDS)]
+    seconds = [0] * SHARDS
+
+    def cost(cell):
+        _, profile, _ = cell
+        return 2 * (duration(profile) + 10) * (2 if profile == "slow" else 1)
+
+    cells = product(COUNTS, PROFILES, REPETITIONS)
+    for cell in sorted(cells, key=cost, reverse=True):
+        index = min(range(SHARDS), key=seconds.__getitem__)
+        jobs[index].append(cell)
+        seconds[index] += cost(cell)
+    return jobs
+
+
+def args_for_job():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("relay", "player", "link", "probe"):
         parser.add_argument(f"--{flag}", type=lambda p: str(Path(p).resolve(strict=True)), required=True)
-    parser.add_argument("--players", type=int, choices=COUNTS, required=True)
-    parser.add_argument("--profile", choices=PROFILES, required=True)
-    parser.add_argument("--repeat", type=int, choices=range(1, 6), required=True)
+    parser.add_argument("--shard", type=int, choices=range(SHARDS), required=True)
+    parser.add_argument("--full", action="store_true", help="run the selected sequential shard of the five-repeat matrix")
     parser.add_argument("--head", required=True)
     parser.add_argument("--core", required=True)
     parser.add_argument("--runner", required=True)
@@ -187,19 +206,15 @@ def args_for_pair():
     return args
 
 
-def main():
-    args = args_for_pair()
-    args.out.mkdir()
-    receipt = {"schema": 1, "head": args.head, "core": args.core, "runner": args.runner,
-               "kernel": os.uname().release, "tc": checked("tc", "-V").strip(),
-               "inputs_sha256": {name: digest(getattr(args, name)) for name in ("relay", "player", "link", "probe")},
-               "repeat": args.repeat, "players": args.players, "profile": args.profile, "runs": {}}
+def run_pair(args, common, output):
+    output.mkdir()
+    receipt = {**common, "repeat": args.repeat, "players": args.players, "profile": args.profile, "runs": {}}
     try:
         for variant in ("direct", "candidate") if args.repeat % 2 else ("candidate", "direct"):
             try:
                 if args.profile == "slow":
-                    control = run_case(args, args.out / f"{variant}-control", "clean", variant, duration("slow"), Candidate)
-                result = run_case(args, args.out / variant, args.profile, variant, duration(args.profile), Candidate)
+                    control = run_case(args, output / f"{variant}-control", "clean", variant, duration("slow"), Candidate)
+                result = run_case(args, output / variant, args.profile, variant, duration(args.profile), Candidate)
                 if args.profile == "slow":
                     result["slow_peer_delta_vs_matched_clean"] = delta(control, result, "other_to_other")
                     result["matched_clean"] = control
@@ -208,9 +223,25 @@ def main():
                 # Retain the paired lane even when its companion fails to join or recover.
                 receipt["runs"][variant] = {"status": "failed", "exception": type(exc).__name__, "detail": str(exc)}
     finally:
-        (args.out / "pair.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    if any(r["status"] != "measured" for r in receipt["runs"].values()):
-        raise SystemExit("A paired lane did not complete; inspect pair.json and redacted process logs")
+        (output / "pair.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return {kind: r["status"] for kind, r in receipt["runs"].items()}
+
+
+def main():
+    args = args_for_job()
+    args.out.mkdir()
+    common = {"schema": 1, "head": args.head, "core": args.core, "runner": args.runner,
+              "kernel": os.uname().release, "tc": checked("tc", "-V").strip(),
+              "inputs_sha256": {name: digest(getattr(args, name)) for name in ("relay", "player", "link", "probe")}}
+    selected = schedule()[args.shard] if args.full else [(3, "clean", 1)]
+    any_failed = False
+    for count, profile, repeat in selected:
+        args.players, args.profile, args.repeat = count, profile, repeat
+        outcomes = run_pair(args, common, args.out / f"p{count}-{profile}-{repeat}")
+        print(json.dumps({"players": count, "profile": profile, "repeat": repeat, "outcomes": outcomes}), flush=True)
+        any_failed |= any(status != "measured" for status in outcomes.values())
+    if any_failed:
+        raise SystemExit("A paired lane did not complete; inspect the corresponding pair.json and redacted process logs")
 
 
 if __name__ == "__main__":

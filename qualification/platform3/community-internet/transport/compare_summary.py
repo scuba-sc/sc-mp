@@ -121,7 +121,7 @@ def main():
     parser.add_argument("inputs", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    result = reduce_receipts(sorted(args.inputs.glob("*/pair.json")))
+    result = reduce_receipts(sorted(args.inputs.rglob("pair.json")))
     with args.out.open("x", encoding="utf-8") as out:
         out.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
 

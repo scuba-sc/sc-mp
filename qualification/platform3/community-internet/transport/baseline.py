@@ -192,7 +192,7 @@ class Child:
             words = line.split()
             if marker == "listening" and "session is up:" in line:
                 self.events.add((marker, None))
-            elif len(words) == 3 and words[0] in ("active", "bound", "ready", "down", "join"):
+            elif len(words) == 3 and words[0] in ("active", "bound", "ready", "down", "join", "left"):
                 self.events.add((words[0], int(words[2])))
         return (marker, value) in self.events
 
@@ -363,6 +363,9 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
             if at < sent or dest == sender or received_size != size or status != "ok" or dest in seen:
                 raise RuntimeError("mismatched, impossible or duplicate application delivery")
             seen.add(dest)
+            if at > stop + 3 * NS:
+                rejected[f"{channel}_after_drain"] += 1
+                continue
             window = min(5, 6 * (sent - start) // (stop - start))
             streams[channel, sender, dest].append((at, at - sent, window))
     def summarize(cohort, channel):
@@ -519,6 +522,16 @@ def run_case(args, output, profile, variant, seconds, candidate_factory=None):
             if recovered:
                 wait_until(lambda: all(players[p].has("ready", 2) for p in recovered), 20, "reconnect after restore")
             until_ns(stop + 3 * NS)  # Drain for a fixed window; later deliveries count as unconfirmed.
+            if candidate:
+                # Leave Core while its loopback UDP port is still bound. Closing it before the
+                # helper would create ICMP/hand-off failures after the measurement had ended.
+                for child in players.values():
+                    child.send("leave")
+                wait_until(lambda: all(child.has("left", 0) for child in players.values()), 5, "Core Leave")
+                time.sleep(0.1)
+                candidate_stats = candidate.stop(execution_exits)
+            else:
+                candidate_stats = None
             for child in players.values():
                 child.send("quit")
             for p, child in players.items():
@@ -526,7 +539,6 @@ def run_case(args, output, profile, variant, seconds, candidate_factory=None):
                 execution_exits[f"p{p}"] = code
                 if code != 0:
                     raise RuntimeError(f"p{p} exited {code}")
-            candidate_stats = candidate.stop(execution_exits) if candidate else None
             server.stop_relay()
             execution_exits["relay-2" if profile == "restart" else "relay-1"] = server.proc.returncode
     workload = summarize_load(output, players, start, stop, recovered, profile, last, activated, reactivated)

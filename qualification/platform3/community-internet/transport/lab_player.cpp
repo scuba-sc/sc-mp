@@ -195,6 +195,9 @@ private:
           throw std::runtime_error("bad load interval");
         nextPose_ = start_ + id_ * 6 * kMs;
         nextChat_ = start_ + id_ * 100 * kMs;
+      } else if (cmd == "leave") {
+        core_.Leave("lab finished");
+        Mark("left");
       } else {
         throw std::runtime_error("invalid control command");
       }
