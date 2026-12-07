@@ -52,6 +52,16 @@ observations do not expose the stock relay's internal Core queues. Those
 per-link measurements would need a separate telemetry draft. No throughput or
 memory sign alone proves a queue bound.
 
+## Preliminary smoke on transport `19e0f669`
+
+The [paired clean smoke](https://github.com/scuba-sc/sc-mp/actions/runs/47785201695/job/146514292581)
+at three players exited 0 on both paths, including every helper and the
+gateway. Median Join was 187.47 ms direct versus 195.88 ms through Route B;
+pose p99 was 2.22 versus 2.58 ms, and chat p99 was 2.20 versus 2.54 ms.
+The samples are in the [JSON summary](route-b-lab-summary.json).
+This one clean repetition does not establish tail stability, overhead under
+impairment, or a causal explanation for the differences.
+
 ## Failure and recovery messages
 
 The [isolated loopback failure job](https://github.com/scuba-sc/sc-mp/actions/runs/47785201695/job/146514292577)

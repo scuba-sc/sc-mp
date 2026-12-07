@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "scope": "Isolated hosted Linux; not run in game",
+  "preliminary_smoke": {
+    "hosted_run": "https://github.com/scuba-sc/sc-mp/actions/runs/47785201695",
+    "head": "13531abdeb407b554ce6e2da518b9deeccb4caf8",
+    "transport": "19e0f6693c7ba617ff04c9abba12ba11834dc0e2",
+    "core": "764ef7e5f97218c2dfabb0278a3e95e4838c51b2",
+    "inputs_sha256": {
+      "relay": "c35524519b9b8ae9aad27566c556f3ed1873cad5c0a5756bad82981e8caf9f07",
+      "player": "7e0e9ed4dec8011d52ef309cfe6d20f2f8067eb3ee09afba19b480e721189614",
+      "link": "8fde1c7a5aa8cd8bb6e1f797262caa72afb6a3235462c0e525a6d0e93046427e",
+      "probe": "27381719b036d0505279a87610421d5f39819fb106a3005e04822c866201d432"
+    },
+    "source_receipt_sha256": "4cc63beae4c2603b2ce3c4b3c7be7ddce7784d59acd935f50ab517c950fe614a",
+    "players": 3,
+    "profile": "clean",
+    "repetitions": 1,
+    "measurements": {
+      "direct": {
+        "join_ms": {
+          "n": 3,
+          "p50": 187.472236,
+          "p90": 187.927927,
+          "p99": 187.927927,
+          "p99.9": 187.927927,
+          "max": 187.927927
+        },
+        "core_join_ms": {
+          "n": 3,
+          "p50": 185.400852,
+          "p90": 186.328031,
+          "p99": 186.328031,
+          "p99.9": 186.328031,
+          "max": 186.328031
+        },
+        "other_to_other": {
+          "pose": {
+            "delivery_ms": {
+              "n": 480,
+              "p50": 2.140673,
+              "p90": 2.18155,
+              "p99": 2.217896,
+              "p99.9": 2.223223,
+              "max": 2.223223
+            },
+            "delivery_ratio": 1.0
+          },
+          "chat": {
+            "delivery_ms": {
+              "n": 30,
+              "p50": 2.147382,
+              "p90": 2.192157,
+              "p99": 2.198379,
+              "p99.9": 2.198379,
+              "max": 2.198379
+            },
+            "delivery_ratio": 1.0
+          }
+        },
+        "exit_codes": {
+          "p1": 0,
+          "p2": 0,
+          "p3": 0,
+          "relay-1": 0
+        }
+      },
+      "candidate": {
+        "join_ms": {
+          "n": 3,
+          "p50": 195.875084,
+          "p90": 196.007952,
+          "p99": 196.007952,
+          "p99.9": 196.007952,
+          "max": 196.007952
+        },
+        "core_join_ms": {
+          "n": 3,
+          "p50": 173.223198,
+          "p90": 173.240298,
+          "p99": 173.240298,
+          "p99.9": 173.240298,
+          "max": 173.240298
+        },
+        "other_to_other": {
+          "pose": {
+            "delivery_ms": {
+              "n": 480,
+              "p50": 2.400879,
+              "p90": 2.472244,
+              "p99": 2.584465,
+              "p99.9": 2.83598,
+              "max": 2.83598
+            },
+            "delivery_ratio": 1.0
+          },
+          "chat": {
+            "delivery_ms": {
+              "n": 28,
+              "p50": 2.442093,
+              "p90": 2.515907,
+              "p99": 2.544341,
+              "p99.9": 2.544341,
+              "max": 2.544341
+            },
+            "delivery_ratio": 1.0
+          }
+        },
+        "exit_codes": {
+          "helper-1-1": 0,
+          "helper-2-1": 0,
+          "helper-3-1": 0,
+          "gateway": 0,
+          "p1": 0,
+          "p2": 0,
+          "p3": 0,
+          "relay-1": 0
+        }
+      }
+    }
+  }
+}
