@@ -13,15 +13,11 @@ use tokio::time::{sleep_until, Instant};
 
 const MAX_QUEUED: usize = 32;
 const MAX_QUEUED_BYTES: usize = 44_800;
-const QUINN_DWELL: Duration = Duration::from_millis(100);
 const QUINN_POLL: Duration = Duration::from_millis(1);
-const QUINN_MARGIN: Duration = Duration::from_millis(5);
 
 struct Tx {
-    active: Option<Timed<Encoded>>,
-    pending_until: Option<Instant>,
+    remainder: Option<(Bytes, Instant)>,
     empty_space: usize,
-    purge_marker: Option<Bytes>,
 }
 
 impl Tx {
@@ -30,70 +26,47 @@ impl Tx {
         if empty_space < MIN_QUIC_DATAGRAM {
             return Err(Failure::VersionMismatch);
         }
-        Ok(Self { active: None, pending_until: None, empty_space, purge_marker: None })
+        Ok(Self { remainder: None, empty_space })
     }
 
     fn pump(&mut self, conn: &Connection, queue: &mut Queue<Encoded>, now: Instant, up: &mut Counters)
         -> Result<Option<Instant>, Failure>
     {
-        if let Some(until) = self.pending_until {
-            if conn.datagram_send_buffer_space() == self.empty_space {
-                // Quinn has dequeued this fragment into QUIC. This is not a delivery receipt.
-                up.tx_fragments = up.tx_fragments.saturating_add(1);
-                self.pending_until = None;
-                let frame = &mut self.active.as_mut().unwrap().value;
-                if let Some(next) = frame.second.take() {
-                    frame.first = next;
-                } else {
-                    self.active = None;
-                    up.tx_datagrams = up.tx_datagrams.saturating_add(1);
-                }
-            } else if now >= until {
-                self.active = None;
-                self.pending_until = None;
-                up.discard(Discard::QuinnExpired, 1);
-                // Only one application fragment is pending. Submitting a marker of the whole
-                // empty FIFO capacity evicts it atomically under Quinn's own queue lock. The
-                // next real fragment can supersede this marker the same way; peers never
-                // forward an all-zero marker. If the path cannot fit it, close this tunnel
-                // rather than allowing any of its queued fragments to resume transmission.
-                let marker = self.purge_marker.get_or_insert_with(|| Bytes::from(vec![0; self.empty_space]));
-                if conn.send_datagram(marker.clone()).is_err() {
-                    conn.close(1_u32.into(), b"");
-                    return Err(Failure::NetworkLost);
-                }
-            } else {
-                return Ok(Some(until.min(now + QUINN_POLL)));
-            }
-        }
-
         queue.expire(now, up);
-        loop {
-            if self.active.is_none() {
-                self.active = queue.pop();
+        if self.remainder.as_ref().is_some_and(|(_, expires)| *expires <= now) {
+            self.remainder = None;
+            up.discard(Discard::Expired, 1);
+        }
+        while self.remainder.is_some() || queue.front().is_some() {
+            let next = now + QUINN_POLL;
+            // Only this pump queues DATAGRAMs; the driver can only remove them. Checking
+            // for an empty FIFO before sending cannot evict or stack on an older fragment.
+            // Once handed to Quinn the fragment may be late and is no longer ours to drop.
+            if conn.datagram_send_buffer_space() != self.empty_space {
+                return Ok(Some(next));
             }
-            let Some(item) = &self.active else { return Ok(None) };
-            // Leave scheduler margin before the original forwarding deadline. At most one
-            // fragment is handed to Quinn at a time, not a second application FIFO.
-            if now + QUINN_MARGIN >= item.expires {
-                self.active = None;
-                up.discard(Discard::Expired, 1);
-                continue;
-            }
-            match conn.send_datagram(item.value.first.clone()) {
+            let (fragment, rest, expires) = match self.remainder.take() {
+                Some((fragment, expires)) => (fragment, None, expires),
+                None => {
+                    let item = queue.pop().unwrap();
+                    (item.value.first, item.value.second, item.expires)
+                }
+            };
+            match conn.send_datagram(fragment) {
                 Ok(()) => {
-                    let until = (item.expires - QUINN_MARGIN).min(now + QUINN_DWELL);
-                    self.pending_until = Some(until);
-                    return Ok(Some(until.min(now + QUINN_POLL)));
+                    up.tx_fragments = up.tx_fragments.saturating_add(1);
+                    self.remainder = rest.map(|second| (second, expires));
+                    if self.remainder.is_none() {
+                        up.tx_datagrams = up.tx_datagrams.saturating_add(1);
+                    }
+                    return Ok((self.remainder.is_some() || queue.front().is_some()).then_some(next));
                 }
-                Err(SendDatagramError::TooLarge) => {
-                    self.active = None;
-                    up.discard(Discard::Quinn, 1);
-                }
+                Err(SendDatagramError::TooLarge) => up.discard(Discard::Quinn, 1),
                 Err(SendDatagramError::ConnectionLost(_)) => return Err(Failure::NetworkLost),
                 Err(_) => return Err(Failure::VersionMismatch),
             }
         }
+        Ok(None)
     }
 }
 
@@ -154,7 +127,7 @@ struct Path<'a> {
 impl Drop for Path<'_> {
     fn drop(&mut self) {
         let [up, down] = &mut *self.metrics.stages.lock().unwrap();
-        let in_flight = usize::from(self.tx.active.is_some());
+        let in_flight = usize::from(self.tx.remainder.is_some());
         up.discard(Discard::Closed, (self.outbound.frames.len() + in_flight) as u64);
         down.discard(Discard::Closed, (self.inbound.frames.len() + self.fragments.len()) as u64);
     }
@@ -266,9 +239,6 @@ pub async fn forward(
             }
             Event::UdpRead(Err(_)) => return Err(udp_failure),
             Event::QuinnRead(Ok(wire)) => {
-                if wire.first() == Some(&0) && wire.iter().all(|&byte| byte == 0) {
-                    continue;
-                }
                 if let Some(frame) = path.fragments.ingest(wire, now, down) {
                     let size = frame.len();
                     path.inbound.push(frame, size, now, down);

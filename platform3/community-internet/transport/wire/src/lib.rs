@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub use forward::forward;
-pub use status::{emit, flush_status};
+pub use status::{emit, emit_audit_unhealthy, flush_status};
 
 pub const TUNNEL_VERSION: u8 = 1;
 pub const CORE_VERSION: u8 = 1;
@@ -71,6 +71,7 @@ pub enum Failure {
     InviteRevoked,
     HandoffRefused,
     Configuration,
+    AuditUnhealthy,
 }
 
 impl Failure {
@@ -101,6 +102,7 @@ impl Failure {
                 "Multiplayer couldn't start safely. Offline play is still available if its sandbox is ready."
             }
             Self::Configuration => "Multiplayer configuration is invalid or unavailable.",
+            Self::AuditUnhealthy => "The community server's audit is unavailable. Contact the host.",
         }
     }
 }
@@ -164,9 +166,10 @@ impl Metrics {
         self.stages.lock().unwrap()[1].tx_datagrams
     }
 
-    /// Original datagrams with an expired fragment still queued in Quinn.
-    pub fn expired_quinn_datagrams(&self) -> u64 {
-        self.stages.lock().unwrap()[0].drop_quinn_expired
+    /// UDP input, complete datagrams handed to Quinn, and application-side expiry drops.
+    pub fn outbound_counts(&self) -> (u64, u64, u64) {
+        let outbound = &self.stages.lock().unwrap()[0];
+        (outbound.rx_datagrams, outbound.tx_datagrams, outbound.drop_expired)
     }
 
     pub fn emit(&self, peer: u64) {
@@ -196,7 +199,6 @@ struct Counters {
     drop_fragment_full: u64,
     drop_fragment_expired: u64,
     drop_quinn: u64,
-    drop_quinn_expired: u64,
     drop_udp: u64,
     drop_closed: u64,
 }
@@ -215,7 +217,6 @@ enum Discard {
     FragmentFull,
     FragmentExpired,
     Quinn,
-    QuinnExpired,
     Udp,
     Closed,
 }
@@ -236,7 +237,6 @@ impl Counters {
             FragmentFull => (&mut self.drop_full, Some(&mut self.drop_fragment_full)),
             FragmentExpired => (&mut self.drop_expired, Some(&mut self.drop_fragment_expired)),
             Quinn => (&mut self.drop_transport, Some(&mut self.drop_quinn)),
-            QuinnExpired => (&mut self.drop_expired, Some(&mut self.drop_quinn_expired)),
             Udp => (&mut self.drop_transport, Some(&mut self.drop_udp)),
             Closed => (&mut self.drop_transport, Some(&mut self.drop_closed)),
         };
@@ -250,19 +250,6 @@ impl Counters {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quinn_fifo_expiry_counts_once_as_an_expired_datagram() {
-        let mut metrics = Metrics::default();
-        let [tx, _] = metrics.stages.get_mut().unwrap();
-        tx.discard(Discard::QuinnExpired, 2);
-        tx.discard(Discard::Expired, 3);
-        tx.discard(Discard::Quinn, 4);
-        assert_eq!(tx.drop_expired, 5);
-        assert_eq!(tx.drop_transport, 4);
-        assert_eq!(tx.drop_quinn, 4);
-        assert_eq!(metrics.expired_quinn_datagrams(), 2);
-    }
 
     #[test]
     fn admission_requires_all_version_coordinates() {

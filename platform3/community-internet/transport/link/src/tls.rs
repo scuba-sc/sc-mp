@@ -172,49 +172,48 @@ pub(crate) fn test_server(name: &str) -> (quinn::Endpoint, [u8; 32]) {
 mod tests {
     use super::*;
     use route_b_wire::{Metrics, forward};
-    use std::sync::atomic::AtomicUsize;
-    use tokio::{
-        net::UdpSocket,
-        time::{sleep, timeout},
-    };
+    use quinn::congestion::{Controller, ControllerFactory};
+    use std::{any::Any, sync::atomic::AtomicU64, time::Instant as StdInstant};
+    use tokio::time::{Instant, sleep, timeout, timeout_at};
+
+    #[derive(Clone)]
+    struct TestWindow(Arc<AtomicU64>);
+
+    impl TestWindow {
+        const OPEN: u64 = 64 * 1024;
+    }
+
+    impl ControllerFactory for TestWindow {
+        fn build(self: Arc<Self>, _: StdInstant, _: u16) -> Box<dyn Controller> {
+            Box::new((*self).clone())
+        }
+    }
+
+    impl Controller for TestWindow {
+        fn on_congestion_event(&mut self, _: StdInstant, _: StdInstant, _: bool, _: u64) {}
+        fn on_mtu_update(&mut self, _: u16) {}
+        fn window(&self) -> u64 { self.0.load(Ordering::Acquire) }
+        fn clone_box(&self) -> Box<dyn Controller> { Box::new(self.clone()) }
+        fn initial_window(&self) -> u64 { Self::OPEN }
+        fn into_any(self: Box<Self>) -> Box<dyn Any> { self }
+    }
 
     #[tokio::test]
-    async fn blackholed_quinn_fifo_expires_without_releasing_stale_core_frames() {
+    async fn reopening_a_stalled_path_releases_at_most_one_late_fragment() {
         const NAME: &str = "route-b.test";
         let (server, pin) = test_server(NAME);
-        let server_addr = server.local_addr().unwrap();
         let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-        let client_addr = client.local_addr().unwrap();
-        let gate = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let gate_addr = gate.local_addr().unwrap();
-        let blocked = Arc::new(AtomicBool::new(false));
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let gate_task = tokio::spawn({
-            let blocked = Arc::clone(&blocked);
-            let dropped = Arc::clone(&dropped);
-            async move {
-                let mut bytes = [0; 65_536];
-                loop {
-                    let (len, source) = gate.recv_from(&mut bytes).await.unwrap();
-                    let to = if source == server_addr { client_addr } else {
-                        assert_eq!(source, client_addr);
-                        server_addr
-                    };
-                    if blocked.load(Ordering::Acquire) {
-                        dropped.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        gate.send_to(&bytes[..len], to).await.unwrap();
-                    }
-                }
-            }
-        });
-        let config = player_config(pin, Arc::new(AtomicBool::new(false))).unwrap();
+        let window = TestWindow(Arc::new(AtomicU64::new(TestWindow::OPEN)));
+        let mut config = player_config(pin, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut params = transport(false);
+        Arc::get_mut(&mut params).unwrap().congestion_controller_factory(Arc::new(window.clone()));
+        config.transport_config(params);
         let (sending, receiving) = timeout(Duration::from_secs(3), async {
             tokio::join!(
-                async { client.connect_with(config, gate_addr, NAME).unwrap().await.unwrap() },
+                async { client.connect_with(config, server.local_addr().unwrap(), NAME).unwrap().await.unwrap() },
                 async { server.accept().await.unwrap().await.unwrap() },
             )
-        }).await.expect("complete real pinned QUIC handshake");
+        }).await.expect("pinned QUIC handshake");
         let core = crate::local_udp(0).unwrap();
         let proxy = crate::local_udp(0).unwrap();
         proxy.connect(core.local_addr().unwrap()).await.unwrap();
@@ -222,52 +221,59 @@ mod tests {
         let metrics = Arc::new(Metrics::default());
         let pump = tokio::spawn({
             let metrics = Arc::clone(&metrics);
-            async move { forward(&sending, &proxy, &metrics, Failure::HandoffRefused, None).await }
+            let conn = sending.clone();
+            async move { forward(&conn, &proxy, &metrics, Failure::HandoffRefused, None).await }
         });
 
-        // The gate drops actual encrypted UDP, including acknowledgements. Enough distinct
-        // Core datagrams enter to fill the sender's congestion window and keep a fragment in
-        // Quinn's FIFO. Expect that specific watchdog, not only ordinary application expiry.
-        blocked.store(true, Ordering::Release);
+        // Settle handshake ACKs first, then stop the real Quinn driver from dequeuing
+        // application traffic. Each distinct Core datagram fits in a single fragment.
+        sleep(Duration::from_millis(40)).await;
+        let empty_space = sending.datagram_send_buffer_space();
+        window.0.store(0, Ordering::Release);
         let mut frame = [0_u8; 1_000];
         frame[..6].copy_from_slice(b"SCON\x01\x06");
         frame[24..28].copy_from_slice(&956_u32.to_le_bytes());
-        for _ in 0..32 {
-            for _ in 0..3 {
-                core.send(&frame).await.unwrap();
-            }
-            sleep(Duration::from_millis(1)).await;
+        const COUNT: u64 = 4;
+        for marker in 0..COUNT as u8 {
+            frame[28] = marker;
+            core.send(&frame).await.unwrap();
         }
         timeout(Duration::from_secs(2), async {
-            while metrics.expired_quinn_datagrams() == 0 {
+            while metrics.outbound_counts().2 < COUNT - 1 {
                 sleep(Duration::from_millis(5)).await;
             }
-        }).await.expect("blackhole must expire at least one Quinn FIFO datagram");
-        assert!(dropped.load(Ordering::Relaxed) > 0);
-        sleep(Duration::from_millis(300)).await;
-        blocked.store(false, Ordering::Release);
+        }).await.expect("the application queue must expire its retained datagrams");
+        assert_eq!(metrics.outbound_counts(), (COUNT, 1, COUNT - 1));
+        assert!(sending.datagram_send_buffer_space() < empty_space, "one old fragment remains in Quinn");
 
-        frame[28] = 1;
-        // Send fresh work only after the stale FIFO entry had a chance to escape. Ignore the
-        // eviction marker; any application fragment carrying the old payload is a regression.
-        let wait = async {
-            while let Ok(Ok(datagram)) = timeout(Duration::from_millis(250), receiving.read_datagram()).await {
-                assert_eq!(datagram.first(), Some(&0), "stale FIFO payload escaped on restoration");
-            }
-        };
-        wait.await;
-        timeout(Duration::from_secs(2), async {
-            loop {
-                core.send(&frame).await.unwrap();
-                if let Ok(Ok(datagram)) = timeout(Duration::from_millis(100), receiving.read_datagram()).await
-                    && datagram.first() == Some(&1)
-                {
-                    assert_eq!(datagram.get(12 + 28), Some(&1));
-                    break;
+        // Open the path after the application deadline and wake the driver without a purge.
+        // At most the one fragment already handed to Quinn can now escape.
+        window.0.store(TestWindow::OPEN, Ordering::Release);
+        let (mut wake, _) = sending.open_bi().await.unwrap();
+        wake.write_all(b"wake").await.unwrap();
+        wake.finish().unwrap();
+        let mut late = 0;
+        let mut saw_fresh = false;
+        let mut deadline = Instant::now() + Duration::from_secs(2);
+        const FRESH: u8 = 255;
+        frame[28] = FRESH;
+        core.send(&frame).await.unwrap();
+        while let Ok(Ok(wire)) = timeout_at(deadline, receiving.read_datagram()).await {
+            match wire[12 + 28] {
+                FRESH => {
+                    assert!(!saw_fresh, "application datagram was duplicated");
+                    saw_fresh = true;
+                    deadline = Instant::now() + Duration::from_millis(200);
+                }
+                marker => {
+                    late += 1;
+                    assert_eq!(marker, 0, "an application-expired fragment escaped");
+                    assert!(late <= 1, "more than one stale Quinn fragment was released");
                 }
             }
-        }).await.expect("same QUIC path still delivers fresh data");
+        }
+        assert!(saw_fresh, "fresh datagram did not cross the restored path");
+        assert_eq!(metrics.outbound_counts(), (COUNT + 1, 2, COUNT - 1));
         pump.abort();
-        gate_task.abort();
     }
 }

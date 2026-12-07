@@ -218,11 +218,11 @@ class Child:
                 f"{self.label}: missing bounded failure message")
         return event
 
-    def terminal(self, reason, seconds=8, since=0):
+    def terminal(self, reason, seconds=8, since=0, *, exit_code=1):
         deadline = time.monotonic() + seconds
         terminal = self.failure(reason, seconds, since, retrying=False)
-        require(self.process.wait(timeout=max(0, deadline - time.monotonic())) != 0,
-                f"{self.label}: refusal exited successfully")
+        actual = self.process.wait(timeout=max(0, deadline - time.monotonic()))
+        require(actual == exit_code, f"{self.label}: expected exit {exit_code}, got {actual}")
         self.reader.join(timeout=2)
         with self.changed:
             require(self.eof and not self.error, f"{self.label}: invalid terminal status")
@@ -567,9 +567,31 @@ def audit_integrity(lab, relay_port):
     reserved_file(lab.root / "audit-tampered.ndjson", tampered)
     config = lab.gateway_config("tampered-audit", endpoint(relay_port), "audit-tampered.ndjson")
     with lab.gateway("tampered audit", config) as audited:
-        audited.terminal("configuration")
+        audited.terminal("audit_unhealthy", exit_code=3)
+        require(audited.events[0] == {"event": "state", "state": "audit_unhealthy", "v": 1},
+                "audit failure did not start with the redacted audit marker")
         require(not any(item["event"] == "listening" for item in audited.events), "gateway admitted traffic with a tampered audit")
-    print("Route B: intact audit reopens; wrong MAC refuses startup", flush=True)
+
+    # With no pipe reader, stderr cannot deliver either status record.
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        result = subprocess.run([lab.link, "gateway", "--config", config], timeout=5, check=False,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=write_fd)
+    finally:
+        os.close(write_fd)
+    require(result.returncode == 3, "dead status sink hid the classified audit exit")
+
+    malformed = reserved_file(lab.root / "malformed-config.json", "{")
+    for label, path in [("missing config", lab.root / "missing-config.json"), ("malformed config", malformed)]:
+        with lab.gateway(label, path) as bad:
+            bad.terminal("configuration")
+            require(not any(item["event"] == "listening" or item.get("state") == "audit_unhealthy"
+                            for item in bad.events), f"{label}: operational config failure looked like an audit failure")
+    result = subprocess.run([lab.link, "gateway", "--config"], timeout=5, check=False,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    require(result.returncode == 2, "missing CLI argument did not exit with usage status")
+    print("Route B: intact audit reopens; wrong MAC exits as audit unhealthy even without stderr", flush=True)
 
 
 def run(relay, core, link, probe):

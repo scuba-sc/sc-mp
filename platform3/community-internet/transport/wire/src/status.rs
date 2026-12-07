@@ -4,7 +4,7 @@ use super::{Counters, Metrics};
 use serde::Serialize;
 use serde_json::Value;
 use std::io::{self, Cursor, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 const LIFECYCLE_CAPACITY: usize = 128;
 const COUNTER_CAPACITY: usize = 64; // Each queued snapshot contains two stage records.
 const LINE_LIMIT: usize = 4096 + 1; // JSON plus newline.
+const AUDIT_UNHEALTHY: &[u8] = b"{\"event\":\"state\",\"state\":\"audit_unhealthy\",\"v\":1}\n";
 
 struct Line {
     bytes: [u8; LINE_LIMIT],
@@ -53,6 +54,7 @@ type CounterPair = (u64, [Counters; 2]);
 
 #[derive(Default)]
 struct Shared {
+    audit_unhealthy: AtomicBool,
     dropped_lifecycle: AtomicU64,
     dropped_counters: AtomicU64,
     requested: AtomicU64,
@@ -98,6 +100,11 @@ impl Status {
         let _ = self.wake.try_send(());
     }
 
+    fn emit_audit_unhealthy(&self) {
+        self.shared.audit_unhealthy.store(true, Ordering::Release);
+        let _ = self.wake.try_send(());
+    }
+
     fn counters(&self, metrics: &Metrics, peer: u64) {
         let sent = {
             // Snapshot and enqueue under the same lock so concurrent reports stay ordered.
@@ -123,6 +130,13 @@ impl Status {
     }
 }
 
+fn write_audit_unhealthy(out: &mut impl Write, shared: &Shared, written: &mut bool) {
+    if !*written && shared.audit_unhealthy.load(Ordering::Acquire) {
+        // Keep the signal pending after a failed write, without spinning on it.
+        *written = out.write_all(AUDIT_UNHEALTHY).is_ok();
+    }
+}
+
 fn run(
     mut out: impl Write,
     lifecycle: Receiver<Line>,
@@ -131,12 +145,14 @@ fn run(
     shared: &Shared,
 ) {
     let mut completed = 0;
+    let mut audit_unhealthy_written = false;
     let mut loss = Loss { v: 1, event: "status_loss", dropped_lifecycle: 0, dropped_counters: 0 };
     while wake.recv().is_ok() {
         loop {
-            // Take the flush request before checking either queue. A drain acknowledged
+            // Take the flush request before checking pending reports. A drain acknowledged
             // below has already considered every report submitted before that request.
             let requested = shared.requested.load(Ordering::Acquire);
+            write_audit_unhealthy(&mut out, shared, &mut audit_unhealthy_written);
             let mut wrote = false;
             if let Ok(line) = lifecycle.try_recv() {
                 wrote = true;
@@ -147,6 +163,7 @@ fn run(
             if let Ok((peer, stages)) = counters.try_recv() {
                 wrote = true;
                 for (stage, counters) in ["udp_to_quic", "quic_to_udp"].into_iter().zip(stages) {
+                    write_audit_unhealthy(&mut out, shared, &mut audit_unhealthy_written);
                     if !write_record(&mut out, &Snapshot {
                         v: 1, event: "counters", peer, stage, direction: stage, counters,
                     }) {
@@ -160,12 +177,16 @@ fn run(
             loss.dropped_counters = loss.dropped_counters.saturating_add(
                 shared.dropped_counters.swap(0, Ordering::Relaxed),
             );
-            if (loss.dropped_lifecycle != 0 || loss.dropped_counters != 0) && write_record(&mut out, &loss) {
-                loss.dropped_lifecycle = 0;
-                loss.dropped_counters = 0;
+            if loss.dropped_lifecycle != 0 || loss.dropped_counters != 0 {
+                write_audit_unhealthy(&mut out, shared, &mut audit_unhealthy_written);
+                if write_record(&mut out, &loss) {
+                    loss.dropped_lifecycle = 0;
+                    loss.dropped_counters = 0;
+                }
             }
             if !wrote {
                 if requested > completed {
+                    write_audit_unhealthy(&mut out, shared, &mut audit_unhealthy_written);
                     let _ = out.flush();
                     completed = requested;
                     *shared.completed.lock().unwrap() = completed;
@@ -190,14 +211,22 @@ pub fn emit(event: Value) {
     }
 }
 
+/// Mark the process's audit unhealthy once, off the ordinary status queues.
+/// The writer gives the marker priority as soon as its in-flight write returns.
+pub fn emit_audit_unhealthy() {
+    if let Some(status) = global() {
+        status.emit_audit_unhealthy();
+    }
+}
+
 pub(super) fn emit_counters(metrics: &Metrics, peer: u64) {
     if let Some(status) = global() {
         status.counters(metrics, peer);
     }
 }
 
-/// Best-effort drain of queued status and loss records. Call after producers stop,
-/// before normal process exit. A stalled stderr never extends the wait past `timeout`.
+/// Best-effort drain of the audit marker, queued status and loss records. Call
+/// after producers stop. A stalled stderr never extends the wait past `timeout`.
 pub fn flush_status(timeout: Duration) {
     if let Some(Some(status)) = STATUS.get() {
         status.flush(timeout);
@@ -279,5 +308,42 @@ mod tests {
         }
         drop(status);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn audit_marker_preempts_saturated_status_after_blocked_write() {
+        let (entered, writing) = sync_channel(1);
+        let (release, permit) = sync_channel(1);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let output = GatedOutput { entered, release: permit, lines: Arc::clone(&lines) };
+        let (status, worker) = Status::start(move || output).unwrap();
+
+        status.emit(json!({"event": "gate"}));
+        writing.recv_timeout(TEST_TIMEOUT).unwrap();
+        for seq in 0..LIFECYCLE_CAPACITY {
+            status.emit(json!({"event": "ready", "seq": seq}));
+        }
+        status.counters(&Metrics::default(), 8);
+        status.emit_audit_unhealthy();
+        status.emit_audit_unhealthy();
+        assert!(!status.flush(Duration::from_millis(10)));
+        assert!(lines.lock().unwrap().is_empty(), "writer advanced without a permit");
+
+        release.send(()).unwrap();
+        assert!(status.flush(TEST_TIMEOUT));
+        status.emit_audit_unhealthy();
+        assert!(status.flush(TEST_TIMEOUT));
+        drop(status);
+        worker.join().unwrap();
+
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines[0], json!({"event": "gate", "v": 1}));
+        assert_eq!(lines[1], json!({"event": "state", "state": "audit_unhealthy", "v": 1}));
+        let mut ready = lines.iter().filter(|line| line["event"] == "ready");
+        for seq in 0..LIFECYCLE_CAPACITY {
+            assert_eq!(ready.next(), Some(&json!({"event": "ready", "seq": seq, "v": 1})));
+        }
+        assert!(ready.next().is_none());
+        assert_eq!(lines.len(), LIFECYCLE_CAPACITY + 4); // Gate, marker, and the two counters.
     }
 }

@@ -78,7 +78,11 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             failure(reason, false);
-            ExitCode::FAILURE
+            if reason == Failure::AuditUnhealthy {
+                ExitCode::from(3)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     };
     route_b_wire::flush_status(std::time::Duration::from_millis(200));

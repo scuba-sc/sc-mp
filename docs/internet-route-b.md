@@ -106,17 +106,18 @@ may retransmit reliable units; there is no new chat replay or delivery receipt.
 | QUIC data | Same complete-frame queue limit per direction; a too-large Core frame is carried in at most two independently droppable tunnel fragments. Cap each fragment payload at 1,024 bytes; negotiate DATAGRAM support and enough capacity for that payload plus the versioned envelope, without IP fragmentation. Identify fragments by connection epoch and datagram sequence; validate lengths/indices and reject stale, duplicate or inconsistent fragments. Hold at most 16 incomplete frames per peer per direction (250 ms from first fragment); evict the oldest when full, discard a partial frame without forwarding on loss/expiry, and count it. Bound the library's own data buffers and count local congestion/transport drops separately from network loss. |
 | QUIC control, admission and fan-out | One ordered control stream, control messages capped at 4 KiB and bounded pending writes; close on malformed/overlong or stalled control rather than blocking data or other players. Bound handshakes globally and per source before authentication. Reserve and fairly service independent authorized peers; the relay's 15-player ceiling also caps gateway active leases. |
 
-The queue handed to Quinn is separate from application forwarding queues.
-Only one application fragment may be awaiting Quinn dequeue. If that fragment
-is still queued after 100 ms, or approaches its original 250 ms expiry sooner,
-the helper abandons the original datagram and evicts the queued fragment with
-an ignored marker. If the current path cannot fit the marker, the helper
-closes the tunnel instead. `drop_quinn_expired` is the sender-side count of
-those abandoned datagrams, included in `drop_expired`, not a delivery report.
-This watchdog governs the Quinn application FIFO, not frames already handed
-to the socket or delay on the network; timer precision depends on scheduling.
-An impaired QUIC fixture blackholes actual datagrams and ACKs, requires the
-counter to fire, restores the path and checks that stale data does not escape.
+The application drops data it still owns at the 250 ms deadline and counts
+those discards in `drop_expired`. It hands Quinn a fragment only when Quinn's
+DATAGRAM FIFO is empty. The FIFO is capped at 1,152 bytes and holds at most one
+application fragment per connection; that fragment can still go out late when
+a stalled path reopens. It is not counted as an application discard. This is
+a bound on queued data, not a guarantee of no late delivery; it does not
+bound time in OS socket buffers or on the network.
+
+The congestion regression holds a real Quinn path closed until the application
+deadline passes, then opens it. Application expiry accounting must be exact,
+at most the one fragment already in Quinn may arrive late, and a fresh
+datagram must still cross the restored path.
 
 The lab interface is `sco-route-b gateway --config FILE` and
 `sco-route-b player --invite-file FILE --local-port PORT --local-peer-port PORT`.
@@ -180,6 +181,8 @@ admission. A bad proof for the current lease is refused separately.
 | `network_lost` | “Connection lost. Trying to reconnect…” while eligible; on expiry, “Couldn't reconnect. Join again to re-enter the session.” |
 | `invite_revoked` | “The host ended access for this invite. Contact the host for a new one.” |
 | `handoff_refused` | “Multiplayer couldn't start safely. Offline play is still available if its sandbox is ready.” Never reinterpret a sandbox failure as availability. |
+| `configuration` | “Multiplayer configuration is invalid or unavailable.” |
+| `audit_unhealthy` | “The community server's audit is unavailable. Contact the host.” The gateway stops, with exit code 3 even if no status can be written. |
 
 ## Operator and launcher contracts
 
@@ -227,6 +230,9 @@ record per request. The gateway persists known-invite refusals at most once
 per second and spends at most 16 KiB per journal on them. The refusal budget
 cannot consume the 4 MiB lifecycle budget or its reserved shutdown record.
 Genuine audit write and integrity failures still fail closed.
+An audit failure is sticky and takes priority over ordinary status records
+after a stalled stderr settles. If stderr never recovers, the gateway still
+fails closed with exit code 3, distinct from ordinary configuration errors.
 
 **P3-MP-020 follow-up (sc-offline).** Keep ordinary offline admission and the
 firewall unchanged; Route B adds no gateway range to `multiplayer_allow`.

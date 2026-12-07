@@ -605,7 +605,7 @@ struct Gateway {
 
 impl Gateway {
     fn audit(&mut self, event: Event, index: usize, reason: Option<Failure>) -> Result<(), Failure> {
-        sealed(self.audit.record(event, Some(&self.leases[index].id), reason))
+        self.audit.record(event, Some(&self.leases[index].id), reason)
     }
 
     async fn service(&mut self, endpoint: &Endpoint, pending: &mut Pending) -> Result<(), Failure> {
@@ -788,7 +788,7 @@ impl Gateway {
                         _ => None,
                     };
                     if let Some(reason) = stopped {
-                        sealed(self.audit.record(Event::Stopped, Some(&lease.id), reason))?;
+                        self.audit.record(Event::Stopped, Some(&lease.id), reason)?;
                         return Self::refuse(&mut self.audit, ip, control, pending, id, Failure::NetworkLost).await;
                     }
                 }
@@ -830,7 +830,7 @@ impl Gateway {
         reason: Failure,
     ) -> Result<(), Failure> {
         if pending.reports.note(id.is_some(), reason, Instant::now()) {
-            if let Err(unhealthy) = sealed(audit.record(Event::Refused, id, Some(reason))) {
+            if let Err(unhealthy) = audit.record(Event::Refused, id, Some(reason)) {
                 send_refusal(control.conn, control.send, unhealthy).await;
                 return Err(unhealthy);
             }
@@ -851,7 +851,7 @@ impl Gateway {
                 let _ = active.task.await;
             }
         }
-        sealed(self.audit.record(Event::Stopped, None, reason))
+        self.audit.record(Event::Stopped, None, reason)
     }
 }
 
@@ -866,13 +866,6 @@ fn drain_relay(relay: &UdpSocket) -> bool {
         }
     }
     false
-}
-
-fn sealed<T>(result: Result<T, Failure>) -> Result<T, Failure> {
-    if result.is_err() {
-        crate::state("audit_unhealthy");
-    }
-    result
 }
 
 async fn shutdown_signal() -> Result<(), Failure> {
@@ -898,7 +891,7 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
     let key_file = read_file(&config.audit_key_file, 66)?;
     let key = decode_secret(std::str::from_utf8(&key_file).map_err(|_| Failure::Configuration)?.trim())?;
     let tls = crate::tls::gateway_config(&config.certificate, &config.private_key)?;
-    let audit = sealed(Audit::open(&config.audit_log, key))?;
+    let audit = Audit::open(&config.audit_log, key)?;
     let endpoint = Endpoint::server(tls, config.listen).map_err(|_| Failure::Configuration)?;
     let port = endpoint.local_addr().map_err(|_| Failure::Configuration)?.port();
     let mut gateway = Gateway {
@@ -916,7 +909,8 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
     let stopped = gateway.stop(result.as_ref().err().copied()).await;
     endpoint.close(1u8.into(), b"");
     let _ = timeout(REPLY_TIMEOUT, endpoint.wait_idle()).await;
-    result.and(stopped)
+    // The final audit append can fail even when a different error ended service.
+    stopped.and(result)
 }
 
 #[cfg(test)]

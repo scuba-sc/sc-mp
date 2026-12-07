@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use route_b_wire::Failure;
+use route_b_wire::{emit_audit_unhealthy, Failure};
 
 const MAX_LIFECYCLE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REFUSAL_BYTES: usize = 16 * 1024;
@@ -60,9 +60,14 @@ pub(crate) struct Audit {
     poisoned: bool,
 }
 
+fn unhealthy(_: io::Error) -> Failure {
+    emit_audit_unhealthy();
+    Failure::AuditUnhealthy
+}
+
 impl Audit {
     pub(crate) fn open(path: &Path, key: [u8; 32]) -> Result<Self, Failure> {
-        Self::open_checked(path, key).map_err(|_| Failure::Configuration)
+        Self::open_checked(path, key).map_err(unhealthy)
     }
 
     fn open_checked(path: &Path, key: [u8; 32]) -> io::Result<Self> {
@@ -135,8 +140,7 @@ impl Audit {
         id: Option<&str>,
         reason: Option<Failure>,
     ) -> Result<(), Failure> {
-        self.append(event, id, reason)
-            .map_err(|_| Failure::Configuration)
+        self.append(event, id, reason).map_err(unhealthy)
     }
 
     fn append(&mut self, event: Event, id: Option<&str>, reason: Option<Failure>) -> io::Result<()> {
@@ -244,7 +248,7 @@ mod tests {
         {
             let mut audit = Audit::open(&path, key).unwrap();
             audit.record(Event::Joined, Some("private-id"), None).unwrap();
-            assert!(Audit::open(&path, key).is_err(), "second writer admitted");
+            assert_eq!(Audit::open(&path, key).err(), Some(Failure::AuditUnhealthy), "second writer admitted");
         }
         {
             let mut audit = Audit::open(&path, key).unwrap();
@@ -253,7 +257,7 @@ mod tests {
         let original = fs::read_to_string(&path).unwrap();
         assert!(!original.contains("private-id"));
         assert!(Audit::open(&path, key).is_ok());
-        assert!(Audit::open(&path, [0x53; 32]).is_err());
+        assert_eq!(Audit::open(&path, [0x53; 32]).err(), Some(Failure::AuditUnhealthy));
 
         let (first, last) = original.split_once('\n').unwrap();
         for tampered in [
@@ -262,7 +266,7 @@ mod tests {
             original.trim_end_matches('\n').to_owned(),
         ] {
             fs::write(&path, tampered).unwrap();
-            assert!(Audit::open(&path, key).is_err());
+            assert_eq!(Audit::open(&path, key).err(), Some(Failure::AuditUnhealthy));
         }
     }
 
@@ -307,7 +311,7 @@ mod tests {
         let key = [0x35; 32];
         let mut audit = Audit::open(&path, key).unwrap();
         audit.lifecycle_bytes = MAX_LIFECYCLE_BYTES - MAX_RECORD;
-        assert_eq!(audit.record(Event::Joined, Some("known"), None), Err(Failure::Configuration));
+        assert_eq!(audit.record(Event::Joined, Some("known"), None), Err(Failure::AuditUnhealthy));
         audit.record(Event::Stopped, None, None).unwrap();
         drop(audit);
 
@@ -315,10 +319,10 @@ mod tests {
         audit.file = File::open(&path).unwrap(); // A real write error on a read-only descriptor.
         assert_eq!(
             audit.record(Event::Refused, Some("known"), Some(Failure::HandoffRefused)),
-            Err(Failure::Configuration)
+            Err(Failure::AuditUnhealthy)
         );
         // Restore a writable file to distinguish poison from another write error.
         audit.file = OpenOptions::new().append(true).open(&path).unwrap();
-        assert_eq!(audit.record(Event::Stopped, None, None), Err(Failure::Configuration));
+        assert_eq!(audit.record(Event::Stopped, None, None), Err(Failure::AuditUnhealthy));
     }
 }
