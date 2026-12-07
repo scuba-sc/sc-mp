@@ -45,7 +45,7 @@ const sc_actors_v1* actors=nullptr;
 const sc_entities_v1* entities=nullptr;
 const sc_vehicles_v1* vehicles=nullptr;
 const sco_plugin_info info={sizeof(sco_plugin_info),SCO_API_MAJOR,SCO_API_MINOR,"multiplayer","1.0.0","scubamount"};
-sc::bridge::Client* bridge=nullptr;   // sc-server rules channel; nullptr when disabled or not joined
+sc::bridge::Client* bridge=nullptr;   // rules host channel; nullptr when disabled or not joined
 bool bridgeTried=false;
 bool bridgeSaidHello=false;
 namespace rw=sco::relay::wire;
@@ -810,7 +810,7 @@ void BridgeEnsure() {
     bcfg.port=static_cast<uint16_t>(ReadInt("bridge_port",7777,1,65535));
     if(Read("bridge_password",pw,sizeof(pw))) bcfg.password=pw;
     auto* c=new sc::bridge::Client(bcfg);
-    if(!c->Start(&why)) { delete c; Log(SCO_LOG_WARN,"sc-server bridge: %s",why.c_str()); return; }
+    if(!c->Start(&why)) { delete c; Log(SCO_LOG_WARN,"rules host bridge: %s",why.c_str()); return; }
     bridge=c;
     // spawn.entities 1.2 is what turns a server spawn into a real game entity. Gate on the
     // spawn_as field so an older 1.0/1.1 table (which cannot name an owner) is not used.
@@ -821,7 +821,7 @@ void BridgeEnsure() {
             if(sv->size>offsetof(sc_spawn_service_v1,spawn_as)) g_spawn=sv;
         }
     }
-    Log(SCO_LOG_INFO,"sc-server bridge: %s:%u%s",bcfg.host.c_str(),unsigned(bcfg.port),
+    Log(SCO_LOG_INFO,"rules host bridge: %s:%u%s",bcfg.host.c_str(),unsigned(bcfg.port),
         g_spawn?"":" (no spawn.entities 1.2: entity frames are received but not placed)");
 }
 // Pose reporting: sc_spatial->player_pose is the authoritative position in the player's zone.

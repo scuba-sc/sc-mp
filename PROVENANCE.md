@@ -14,12 +14,11 @@ sc-offline's own lineage and third-party notices:
 
 ## Rules protocol
 
-`plugins/multiplayer/sc_bridge/sc_protocol.h` originated as
-`bridge/sc_protocol.h` from scubamount/sc-server commit
-`8a006e29864f005ec59faeee811f3ada37fc1820`. The owner granted MIT for this
-shared header on 2026-12-06 so both the private host and public bridge can
-carry it. The client, its fixture, and the separate co-presence wire code
-remain GPL-3.0-only. See [the per-file records](docs/legal/provenance.json).
+The copyright holder, scubamount, contributed the rules host's original
+protocol v1 header under an MIT grant on 2026-12-06. sc-mp subsequently
+extended it as `plugins/multiplayer/sc_bridge/sc_protocol.h`. The grant
+covers only this shared header; the client, its fixture, and the separate
+co-presence wire code remain GPL-3.0-only. See [the per-file records](docs/legal/provenance.json).
 
 ## Experimental bounded medium
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Self-test for ScBridge: parses config, then speaks protocol v1 against a live sc-server.
+// Self-test for ScBridge: parses config, then speaks protocol v1 with the rules host.
 // Build: clang++ -std=c++20 -O2 -o bridge_selftest bridge_selftest.cpp sc_bridge/client.cpp -lws2_32
 #include "client.h"
 #include <chrono>

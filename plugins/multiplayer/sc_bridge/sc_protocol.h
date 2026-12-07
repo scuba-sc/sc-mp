@@ -1,9 +1,8 @@
-// Copyright (c) 2026 the sc-server contributors
+// Copyright (c) 2026 scubamount
 // SPDX-License-Identifier: MIT
 #pragma once
-// sc-mp bridge <-> sc-server wire protocol v1. Plain bytes, little-endian, no dependencies.
-// [u8 kind][u16 len][payload]; kinds match src/ScServer/Protocol.cs and are pinned by
-// tests/ProtocolVectors.cs. A reader ignores frames with an unknown kind or a length mismatch.
+// Rules protocol v1 between sc-mp and the rules host. Little-endian, no dependencies.
+// [u8 kind][u16 len][payload]. A reader ignores unknown kinds and truncated frames.
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -14,7 +13,7 @@ namespace sc::wire {
 enum class Kind : uint8_t {
     Hello = 1, HelloAck = 2, Chat = 3, PlayerState = 4, PlayerStates = 5,
     StateBag = 6, ClientEvent = 7, Wake = 8,
-    // Mode-created entities (sc-server 8a7d690). v1 had no spawn frame at all.
+    // Mode-created entity frames extend the original kinds 1-8.
     // EntitySpawn: [u64 id][f64 x][f64 y][f64 z][class]
     EntitySpawn = 9,
     // EntityRemove: [u64 id]

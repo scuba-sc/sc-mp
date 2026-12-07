@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-// Bridge settings: where sc-server listens. Read from multiplayer.ini-style keys; the plugin loads
+// Bridge settings: where the rules host listens. Read from multiplayer.ini-style keys; the plugin loads
 // settings through sco_storage, so these are the defaults and the parser below.
 #include <cstdint>
 #include <cstdlib>

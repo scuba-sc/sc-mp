@@ -1,12 +1,11 @@
-# sc_bridge — the plugin's client for `sc-server`
+# sc_bridge: the plugin's client for the rules host
 
-The plugin's rule is **"never sockets"**, so the bridge is a small, self-contained client the plugin
-pumps from its own frame hook. It speaks `sc-server` protocol v1 and nothing else; the relay keeps
-carrying poses, the bridge carries rules (chat, commands, server events).
+The frame hook pumps a self-contained client for rules protocol v1. The relay
+keeps carrying poses; the bridge carries rules (chat, commands, and mode events).
 
 | File | What |
 | --- | --- |
-| `sc_protocol.h` | frames, kinds 1–8, 28-byte `PLAYER_STATES` records (same bytes as `scubamount/sc-server/bridge/sc_protocol.h`) |
+| `sc_protocol.h` | protocol v1 frames and 28-byte `PLAYER_STATES` records |
 | `config.h` | `bridge.enabled/host/port/password/pose_hz` parser (`key=value`, `;`/`#` comments) |
 | `client.h/.cpp` | `sc::bridge::Client`: one non-blocking UDP socket, `Hello/Chat/SendEvent/SendPose`, `Pump(handlers)` |
 | `bridge_selftest.cpp` | config parsing + live HELLO/`/count` round trip |
