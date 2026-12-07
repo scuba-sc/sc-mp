@@ -51,6 +51,28 @@ sco_relay_target_setup(test_server)
 add_test(NAME test_server COMMAND test_server)
 set_tests_properties(test_server PROPERTIES TIMEOUT 600)
 
+# The outside-game transport is built with Cargo. Its optional process fixture links only pinned Core sockets
+# and the network library; it invokes the stock loopback relay, never loading the plugin or game.
+set(SC_MP_ROUTE_B_EXECUTABLE "" CACHE FILEPATH "Path to a built sco-route-b executable")
+set(SC_MP_ROUTE_B_PROBE "" CACHE FILEPATH "Path to the matching Cargo route_b_probe example")
+if(SC_MP_ROUTE_B_EXECUTABLE OR SC_MP_ROUTE_B_PROBE)
+  if(NOT EXISTS "${SC_MP_ROUTE_B_EXECUTABLE}" OR NOT EXISTS "${SC_MP_ROUTE_B_PROBE}")
+    message(FATAL_ERROR "Set SC_MP_ROUTE_B_EXECUTABLE and SC_MP_ROUTE_B_PROBE to built Cargo artifacts")
+  endif()
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  find_package(Threads REQUIRED)
+  set(_route_b_fixture "${SCO_RELAY_ROOT}/qualification/platform3/community-internet/transport")
+  add_executable(route_b_core_peer "${_route_b_fixture}/core_peer.cpp")
+  target_include_directories(route_b_core_peer PRIVATE "${SCO_RELAY_ROOT}")
+  target_link_libraries(route_b_core_peer PRIVATE sco_net sco_relay_sockets Threads::Threads)
+  sco_relay_target_setup(route_b_core_peer)
+  add_test(NAME route_b_loopback
+    COMMAND "${Python3_EXECUTABLE}" "${_route_b_fixture}/route_b_loopback.py"
+            "$<TARGET_FILE:sco-relay>" "$<TARGET_FILE:route_b_core_peer>"
+            "${SC_MP_ROUTE_B_EXECUTABLE}" "${SC_MP_ROUTE_B_PROBE}")
+  set_tests_properties(route_b_loopback PROPERTIES TIMEOUT 100 LABELS "loopback;process")
+endif()
+
 # MSVC accepts link inputs embedded in source-level pragma comments. Check these source directives on every platform,
 # including Windows where the full archive/link-line gate below is not available.
 add_test(NAME relay_no_implicit_link_directives

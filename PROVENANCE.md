@@ -30,6 +30,27 @@ adds shared queue/payload limits, rejection accounting, and fail-closed receive.
 The repository GPL license applies; this attribution does not settle the pending
 outside-contribution rights below.
 
+## Route B
+
+`docs/internet-route-b.md` is an original, AI-assisted design contributed
+under GPL-3.0-only. It references the public Core and sc-mp contracts and
+RFC 9221; it includes no third-party implementation or game material.
+
+`platform3/community-internet/transport/` contains the original AI-assisted
+player, gateway and shared wire code, manifest, separately identified
+development probe, lock and [dependency notices](platform3/community-internet/transport/THIRD_PARTY_NOTICES.md).
+The lock resolves upstream crates; their source and compiled artifacts are not
+vendored. The loopback fixture under
+`qualification/platform3/community-internet/transport/` and its workflow
+`.github/workflows/route-b.yml` are original GPL-3.0-only qualification code
+using the real relay built from the pinned Core submodule. The relay's
+`--loopback` switch uses the existing SDK UDP bind scope. No game material is
+used or distributed.
+
+The Route B bounded status writer (`wire/src/status.rs` within the transport
+workspace) and its tests are original GPL-3.0-only code; no new external
+dependency is added.
+
 ## Outside contributions
 
 Code from anyone other than the maintainer is recorded here when it lands, under the terms in
