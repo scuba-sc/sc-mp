@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-// ScBridge: the plugin's client for sc-server protocol v1. The frame hook pumps one non-blocking
+// ScBridge: the plugin's client for the rules host (protocol v1). The frame hook pumps one non-blocking
 // UDP socket connected to the configured peer. This filters the source; it is not authentication.
 // It does not replace the relay: the relay carries co-presence, this carries mode rules.
 #include "config.h"
