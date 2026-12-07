@@ -1,10 +1,10 @@
 # STAR regression oracles (P3-MP-003)
 
-These Windows loopback regressions are for **separate authoritative-host qualification**. They replay the reviewed STAR protocol-v1 behavior with synthetic SDK services. They are **not proof that ABI 2 works** or that the launcher, relay, or native game services work. **Not run in game.** ASOP pad claim/delivery is a regression case, not a decision: its selection as the first named authoritative outcome, scope, and recovery promise await the owner's choice in `GATE-MP-OUTCOME`.
+These Windows loopback regressions qualify the two implementations of the rules host separately. They replay the reviewed STAR behavior for rules protocol v1 with synthetic SDK services. They are **not proof that ABI 2 works** or that the launcher, relay, or native game services work. **Not run in game.** ASOP pad claim/delivery is a regression case, not a decision: its selection as the first named authoritative outcome, scope, and recovery promise await the owner's choice in `GATE-MP-OUTCOME`.
 
 ## Run the reviewed replay
 
-Use Python 3.11+, Git, and CTest. Build the C# and Rust hosts from separate source checkouts. Keep the C# apphost beside its Release runtime files. The checker runs the supplied C# checkout's existing `tests/check_bridge_hosts.py` against both real hosts and the C++ selftest. The Lua modes and synthetic placement frames stay in that source of truth; no game exports are needed.
+Use Python 3.11+, Git, and CTest. Build the C# and Rust implementations of the rules host from separate source checkouts. Keep the C# apphost beside its Release runtime files. The checker invokes the supplied C# checkout's loopback harness against both executables and the C++ self-test. The harness owns the test modes and synthetic placement frames; no game exports are needed.
 
 The original replay used sc-mp `d27cee95`, which includes reviewed baseline `74ce84ef`. To run a fresh build, initialize `external/sco-core` and configure sc-mp with `-DSC_MP_BUILD_RELAY=OFF -DSC_MP_BUILD_TESTS=ON -DSCO_BRIDGE_SELFTEST=ON`. Build the Release targets `sc-offline-multiplayer`, `sc-bridge-selftest`, `ipc-live-probe`, and `multiplayer-module-test`. Supply the `SHA256SUMS` from the extracted SDK used by that build; keep its `COMPATIBILITY.json` beside it. Keep build outputs, manifests and receipts outside the source trees. The checker does not build, fetch, or download anything.
 
@@ -14,16 +14,16 @@ Write a JSON manifest. Paths are relative to the manifest or absolute; these are
 
 ```json
 {
-  "cs_host": "build/cs/sc-server.exe",
-  "rust_host": "build/rust/release/sc-server-rs.exe",
+  "cs_host": "path/to/csharp/rules-host.exe",
+  "rust_host": "path/to/rust/rules-host.exe",
   "bridge": "build/mp/plugins/multiplayer/Release/sc-bridge-selftest.exe",
   "module": "build/mp/plugins/multiplayer/multiplayer.dll",
   "ipc_live_probe": "build/mp/plugins/multiplayer/Release/ipc-live-probe.exe",
   "module_workflow": "build/mp/plugins/multiplayer/Release/multiplayer-module-test.exe",
   "ctest": "tools/cmake/bin/ctest.exe",
   "sdk_inventory": "build/mp/_sdk/core-revision/inventory-digest/sdk-kit/SHA256SUMS",
-  "cs_source": "source/sc-server",
-  "rust_source": "source/sc-server-rs",
+  "cs_source": "path/to/csharp/source",
+  "rust_source": "path/to/rust/source",
   "module_build": "build/mp"
 }
 ```
