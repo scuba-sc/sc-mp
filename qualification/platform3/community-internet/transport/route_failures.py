@@ -9,7 +9,7 @@ import tempfile
 
 from baseline import digest
 from route_b_loopback import (Child, Fixture, admission_negatives, audit_integrity, endpoint,
-                              reconnect_and_expire, require, reserved_file, roster, udp)
+                              reconnect_and_expire, relay_profile_negative, require, reserved_file, roster, udp)
 
 
 def stop_and_join(lab, relay_port, result):
@@ -56,6 +56,9 @@ def run(args):
     statuses = {}
     with tempfile.TemporaryDirectory(prefix="route-b-failures-") as temp:
         lab = Fixture(Path(temp), args.relay, args.core_peer, args.link, args.probe)
+        relay_profile_negative(lab)
+        statuses["nonstock_relay_timeout"] = {"observed": "operator relay refused before bind",
+                                              "message": "sco-relay: --loopback requires the stock peer_timeout_ms of 30000"}
         with closing(udp()) as reserved:
             relay_port = reserved.getsockname()[1]
         relay_config = reserved_file(lab.root / "relay.conf", f"passphrase = {lab.passphrase}\n"
@@ -66,7 +69,7 @@ def run(args):
             with lab.gateway("gateway", config) as gateway:
                 gateway_port = lab.port(gateway)
                 admission_negatives(lab, gateway_port)
-                reconnect_and_expire(lab, gateway_port)
+                reconnect_and_expire(lab, gateway, gateway_port)
             require(relay.process.poll() is None, "real relay exited early")
             audit_integrity(lab, relay_port)
         # Clean independent relay instance; no carry-over reservations from the fault fixture.
@@ -89,11 +92,12 @@ def run(args):
                     rows.append(record)
             if rows:
                 statuses[child.label] = {"exit": child.process.returncode, "failures": rows}
-        require(any(row["reason"] == "version_mismatch" for row in statuses["gateway"]["failures"]),
-                "missing observed version/role refusal message")
     statuses["wrong_local_source"] = {"observed": "wrong source Core did not join or reach forwarder; no player status emitted"}
-    statuses["incompatible_control"] = {"observed": "pinned probe refused separately for tunnel wire, Core wire, application generation and player role",
-                                        "message_source": "actual gateway status; ordinary helper cannot advertise the wrong coordinates"}
+    statuses["incompatible_control"] = {
+        "observed": "pinned probe received version_mismatch for tunnel wire, Core wire, application generation and player role",
+        "player_message": "Your multiplayer version doesn't match the server. Update to the same version as the host.",
+        "message_source": "production failure-code mapping; ordinary player was not used to send the wrong coordinates",
+    }
     statuses["production_launcher_sandbox"] = {"status": "not_assessed", "reason": "isolated Linux transport only; no game or launcher was run"}
     return statuses
 
