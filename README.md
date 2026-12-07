@@ -81,7 +81,8 @@ behind the kit's `ScopedTransport`, so the LAN rule
 applies. Relay and players must use the same multiplayer protocol generation, currently 2; upgrade them together
 before starting a session. The generation is separate from binary and SDK versions; see the
 [protocol instructions](plugins/multiplayer/README.md). What a relay must meet: [CONTRIBUTING.md](CONTRIBUTING.md).
-Background: [docs/relay-roadmap.md](docs/relay-roadmap.md). Not run in game.
+See the [multiplayer roadmap](docs/relay-roadmap.md) for private qualification,
+proposed community internet play, and separate rules-host milestones. Not run in game.
 
 Offline mode does not depend on a declared or reachable remote peer. The launcher
 still requires a proven firewall sandbox; the game reaches the relay at its

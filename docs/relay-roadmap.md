@@ -1,16 +1,59 @@
-# Relay roadmap
+# Multiplayer roadmap
 
-## SDK 2.5.0 development line
+## SDK 2.5.0 development line: private co-presence
 
-The plugin and the standalone relay [build from the Core source pin](../README.md#build).
-SDK version labels are informational; the two endpoints still need the same
-co-presence wire generation. The game reaches peers or the relay by a LAN/private
-VPN address. Remote peers do not gate offline launch; the launcher must establish
-the sandbox and the standalone relay applies its own `allowed_addresses` filter.
+Listen hosting and [sco-relay](../server/README.md) provide the LAN/VPN
+co-presence design: explicit Join, local ghosts, and session text chat. The
+relay forwards messages and keeps a roster; it does not own a world or count
+as a player. Current transport authenticates traffic but does not encrypt it.
+The plugin and relay [build from the Core source pin](../README.md#build);
+the SDK version is informational, but both sides must use the same co-presence
+wire generation.
 
-Windows and Linux builds, synthetic services, and loopback transport prove
-only those test environments. Session authority and receipts remain volatile;
-durable recovery, native game authority, and in-game co-presence are unverified.
+No peer needs to be configured or reachable for offline mode. The launcher
+must establish the game firewall sandbox; the relay's `allowed_addresses`
+filter is separate and does not give the game public network access. Windows
+and Linux builds, synthetic SDK services, and loopback UDP exercise the current
+design. Earlier installer trials ran in containers. None proves two-PC play,
+native admission, or gameplay. **Not run in game.**
+
+## Community-run internet play
+
+[KCD:MP's community servers](https://docs.kcd-mp.com/guides/public-server/)
+are a reference for what players and operators can do: host a server, choose
+where to join, and eventually find listed servers. This is a design reference,
+not a choice to copy its implementation or promise feature parity.
+
+1. **Qualify the private path on the 2.5.0 development line.** Exercise explicit
+   consent, operator setup and rollback, two-player co-presence, and cleanup
+   after leaving or losing the host. Keep synthetic and native evidence
+   separate. This milestone is not an internet-play claim or a release.
+2. **Design and qualify an explicit, unlisted internet join.** The recommended
+   route is a separate client process carrying an authenticated, encrypted
+   connection to a chosen community endpoint. The game would use a local
+   handoff and stay inside its firewall sandbox. Qualify that separation and
+   public transport independently, using owned endpoints before any trial.
+   The owner has not selected or approved an internet route or rollout.
+3. **Consider optional discovery later.** A browser could help players find
+   community servers, but it would not join for them or replace consent.
+   Unlisted join must work without it; offline play needs neither. A directory
+   or public service needs a separate decision about who operates it.
+
+Rule 11 still applies: no connection to Cloud Imperium Games' services, no
+anti-cheat bypass, no telemetry, and no account tampering. Internet play here
+means players choosing a community-run server, not reconnecting to official
+services. Multiplayer failure must not block an otherwise isolated offline launch.
+
+## Separate rules-host qualification
+
+The same-PC [rules adapter](../plugins/multiplayer/sc_bridge/README.md) is
+separate from co-presence. [Headless regressions](../qualification/platform3/session-authority/star-regression/README.md)
+exercise local IPC and rules behavior, not native effects, durable recovery,
+or ABI 2 acceptance. The first shared outcome is still the owner's decision
+(`GATE-MP-OUTCOME` is open). Prove who committed that outcome, what the other
+player sees, and what can be recovered after failure before considering more
+modes or durable saves. Co-presence does not wait for this decision or become
+shared simulation when the rules host is absent.
 
 ## Historical baseline (2026-11-02)
 
@@ -18,39 +61,9 @@ At that date main was `9b73627b07a4d7a585b68f38ba6a50e4fb3968fa`, with
 integration PRs #14–#18 and #20 merged. The published SDK 2.4.0 source was
 `6106fa3639cbcc28f78a1ded8de2707de019f4d3`.
 
-Imported from sc-offline PR #133 (commit 97b0b7a). The PR description, as written there:
-
-## What this changes
-
-Three changes to the external multiplayer plugin of #126, so it works with sco-relay, a small standalone relay server that players join (context: #134):
-
-- **The server is never a player.** The plugin reads the server's reliable, host-only `multiplayer.relay` roster and keeps the server out of the peer list, the ghosts and the count. `relay_wire.h` is a byte-for-byte copy of the server's message contract.
-- **Nearby-only forwarding.** When the roster says the server filters by distance, the plugin sends on `multiplayer.near_up` and listens on `multiplayer.near.<slot>`. Otherwise it behaves as before.
-- **Smoother ghosts.** Ghosts move from a buffer of each player's last poses on a dejittered timeline, drawn 200 ms behind, with a short capped extrapolation. The plugin README ("How far the lead can be wrong") gives the measured bounds and what is not covered: senders slower than 10 Hz can still be led past the cap.
-
-A session hosted by a player works as before. Consent, the 10 Hz cadence, the admission refusal and no-auto-join are unchanged.
-
-It builds on #126 and starts from `main` at `4db58d2` (0.7.8). I can split it into two PRs (relay support, smoothing) if you prefer one change per PR.
-
-## How it was tested
-
-- [x] `tools/check.sh`: no new diagnostic against `main` at `4db58d2` (both report the same single diagnostic against the baseline, which is already on `main`)
-- [x] Built the plugin Release x64 with MSVC 2022 (`/W4 /WX`, no warnings) and on Linux with `-Wall -Wextra -Werror`; the rest relies on CI's `build`
-- [ ] Played in game on Windows
-- [ ] `tools/update-test/run.sh` (not touched)
-
-Tests added and run on Linux and Windows: the workflow test with the golden bytes of the new messages (266 checks); a motion test that runs the unmodified #126 module and this one on the same jittered, lossy 10 Hz path, plus buffer cases (548 checks; freezes 18 -> 1, largest step 2.71 m -> 1.02 m in one run); and, outside this PR, a join test against a real sco-relay over loopback UDP with synthetic game providers (239 checks).
-
-The original local builds used an SDK packaged from sco-core `82462b0`; subsequent runs used
-published release candidates and the stable release. Current builds follow the Core gitlink
-as described in [Build](../README.md#build).
-
-Not tested: nothing was run in game. [sc-offline issue #183](https://github.com/scuba-sc/sc-offline/issues/183)
-covers a synthetic VPN address range; it does not verify Windows firewall behavior or an in-game
-join. Host admission, durable relay recovery and gameplay acceptance remain separate open gates.
-
-## Checklist
-
-- [x] In scope: offline, no CIG servers or online play, connections only through LAN/VPN co-presence; no game files, secrets or personal data
-- [x] PC changes the launcher makes are still listed and undone (the launcher is not touched)
-- [x] Docs and `CHANGELOG.md` updated where players would notice
+The initial [relay support and ghost smoothing](https://github.com/scuba-sc/sc-offline/pull/133)
+introduced a player-only roster, nearby-only forwarding, and buffered poses.
+Its Windows/Linux build, golden-wire, synthetic motion, and loopback join
+results describe that historical baseline, not the current source pin or a
+native game run. The current supported topologies and their limits are in
+[Session modes](session-modes.md).
