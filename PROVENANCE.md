@@ -61,6 +61,12 @@ Core development kit. The harness uses Linux namespace, netem and optional
 WireGuard interfaces and the RFC 3550 jitter estimator. It uses synthetic
 payloads and no game material.
 
+The paired lab adds original GPL-3.0-only code in
+`qualification/platform3/community-internet/transport/{compare,compare_summary,route_failures}.py`
+and `.github/workflows/route-b-compare.yml`. This code uses the existing Route B
+fixture, pinned product binaries and Linux namespace controls. No additional
+third-party implementation or game material is distributed.
+
 ## Outside contributions
 
 Code from anyone other than the maintainer is recorded here when it lands, under the terms in
