@@ -8,14 +8,12 @@ keeps carrying poses; the bridge carries rules (chat, commands, and mode events)
 | `sc_protocol.h` | protocol v1 frames and 28-byte `PLAYER_STATES` records |
 | `config.h` | `bridge.enabled/host/port/password/pose_hz` parser (`key=value`, `;`/`#` comments) |
 | `client.h/.cpp` | `sc::bridge::Client`: one non-blocking UDP socket, `Hello/Chat/SendEvent/SendPose`, `Pump(handlers)` |
-| `bridge_selftest.cpp` | config parsing + live HELLO/`/count` round trip |
+| `bridge_selftest.cpp` | config parsing, wire checks, and live HELLO/chat round trip |
 
-## Verified 2026-12-03
+## Test scope
 
-```
-clang++ -std=c++20 -Wall -Wextra -Werror -c client.cpp      → clean (llvm-mingw, UCRT x64)
-bridge_selftest.exe 127.0.0.1 7777                          → BRIDGE SELFTEST PASS (6 checks)
-```
+The bridge self-test exercises the config parser and wire vectors. It needs a
+running rules host for the HELLO/chat round trip. It does not establish in-game behavior.
 
 ## Wiring into `multiplayer.cpp`
 
