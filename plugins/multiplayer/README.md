@@ -74,14 +74,17 @@ plugin can still expose status. The launcher's `multiplayer_allow` controls
 firewall exceptions, not the broker's exact bind/peer settings or session
 consent. Both policies must permit the traffic.
 
-**Development-line admission.** The sc-offline launcher retains supported
-private/VPN ranges such as `100.64.0.0/10` and skips public or invalid entries.
-Neither declaring a peer nor reaching one is required to start offline mode;
-the firewall sandbox still has to be proven. Use the peer or relay's LAN/private
-VPN address from the game. The relay's `allowed_addresses` cannot open the
-game firewall. Native activation also requires the host's retained-composition
-and stop contracts. An admitted launch, a synthetic session and a successful
-in-game session are separate evidence. Not run in game.
+**Development-line admission.** The Rust launcher keeps supported private/VPN
+entries in `multiplayer_allow` (such as `100.64.0.0/10`) and skips public or invalid
+entries individually. The C++ launcher clears the entire list if any entry is
+unsupported or invalid, so even the valid entries in a mixed list do not get
+firewall exceptions. Neither behavior blocks offline mode when the launcher
+can establish the firewall sandbox, and neither requires a reachable peer.
+Use the peer or relay's LAN/private VPN address from the game. The relay's
+`allowed_addresses` cannot open the game firewall. Native activation also
+requires the host's retained-composition and stop contracts. An admitted
+launch, a synthetic session, and a successful in-game session are separate
+evidence. Not run in game.
 
 ## Co-presence, not shared simulation
 
