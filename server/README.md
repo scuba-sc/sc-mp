@@ -178,6 +178,40 @@ The relay tests are registered with CTest alongside the rest of sc-mp:
 checks are Linux-only. Both Windows process tests run on Windows; `relay_windows_user_stage` runs there when PowerShell
 is available. The loopback-only fixture uses the production relay executable only for `--check-config` preflight.
 
+### Hosted private-path baseline
+
+The `route B private-path baseline` workflow builds the stock `sco-relay` and
+the opt-in `route-b-lab-player` target from the same pinned Core source. It
+measures 3 and 15 synthetic peers in separate Linux namespaces, one veth pair
+and a separate egress netem queue in each direction per peer. There is no
+default route. Direct private UDP runs first; where the runner's kernel allows
+it, the same profile also runs through ephemeral WireGuard peers.
+
+The fixture uses the generation-2 role announcement and an assigned roster
+seat for Join readiness. It sends real v2 poses at 10 Hz, chat paced at three
+lines per five seconds, and protocol and spawn announcements every three
+seconds and on membership changes. Frame names, geometry and chat content are
+synthetic; this does not claim a distribution of live player activity. Faults
+use native Core disconnect detection followed by a new explicit lab Join. The
+outage drops both directions of just one peer; restart stops and restarts the
+stock relay process. The slow receiver has one shaped egress; the other peers
+are compared with the same cohort in a separate equal-duration clean run.
+
+Each receipt records exact source and binary identities, impairments, times,
+exit codes and per-channel delivery. Offered copies include send refusals and
+peers disconnected during faults; queued-but-unobserved copies remain
+unconfirmed after the fixed drain window. Latency is from send call to
+compatible receiving callback on one kernel's monotonic clock. Percentiles use
+nearest rank. Jitter is estimated per source/destination/channel in arrival
+order (RFC 3550), and absolute consecutive latency differences are also
+reported. Sampled qdisc and UDP socket backlog maxima are lower bounds.
+`observations.jsonl` retains per-hop drop counters and relay RSS samples;
+latency time slices show whether the unaffected tail grows during the slow
+run. These are indirect signs: the stock relay does not expose internal Core
+queue high-water or per-link drop counts. Per-link telemetry would need a
+separate proposal. These are single-runner lab measurements, not Internet
+qualification or performance budgets. Not run in game.
+
 `test_server` includes `tests/net_mem.h` from the extracted kit (a seeded lossy in-memory network); the server
 itself does not.
 

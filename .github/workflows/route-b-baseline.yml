@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: route B private-path baseline
+
+on:
+  push:
+    branches: [agent/mp-route-b-lab]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Build the stock relay and workload stand-in at the submodule pin
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse :external/sco-core)" = "$(git -C external/sco-core rev-parse HEAD)"
+          env -u SCO_CORE_DIR cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSC_MP_BUILD_TESTS=OFF
+          cmake --build build --target sco-relay route-b-lab-player --parallel 4
+          mkdir lab-inputs
+          cp build/server/sco-relay build/route-b-lab-player lab-inputs/
+          git rev-parse HEAD > lab-inputs/sc-mp
+          git -C external/sco-core rev-parse HEAD > lab-inputs/sco-core
+          (cd lab-inputs && sha256sum sco-relay route-b-lab-player sc-mp sco-core > checksums)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: route-b-stock-relay-inputs
+          path: lab-inputs/
+          if-no-files-found: error
+
+  baseline:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        players: [3, 15]
+        profile: [clean, rtt20, rtt80, rtt200, random1, random3, random5, burst1, burst3, burst5, reorder, slow, outage, restart]
+    env:
+      PROFILE: ${{ matrix.profile }}
+      PLAYERS: ${{ matrix.players }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: route-b-stock-relay-inputs
+          path: lab-inputs
+      - name: Set up namespace tools
+        run: |
+          if ! command -v wg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -yq --no-install-recommends wireguard-tools
+          fi
+      - name: Measure direct UDP, then WireGuard where supported
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(< lab-inputs/sc-mp)" = "$GITHUB_SHA"
+          test "$(< lab-inputs/sco-core)" = "$(git rev-parse :external/sco-core)"
+          (cd lab-inputs && sha256sum -c checksums)
+          chmod +x lab-inputs/sco-relay lab-inputs/route-b-lab-player
+          sudo python3 -B qualification/platform3/community-internet/transport/baseline.py \
+            --relay lab-inputs/sco-relay --player lab-inputs/route-b-lab-player \
+            --head "$GITHUB_SHA" --core "$(< lab-inputs/sco-core)" \
+            --runner "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
+            --profile "$PROFILE" --players "$PLAYERS" --wireguard --out "$RUNNER_TEMP/receipt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: route-b-baseline-${{ matrix.players }}-${{ matrix.profile }}
+          path: ${{ runner.temp }}/receipt/
+          if-no-files-found: error
