@@ -52,14 +52,13 @@ observations do not expose the stock relay's internal Core queues. Those
 per-link measurements would need a separate telemetry draft. No throughput or
 memory sign alone proves a queue bound.
 
-## Failure messages observed before the candidate review changes
+## Failure and recovery messages
 
-The [isolated loopback failure job](https://github.com/scuba-sc/sc-mp/actions/runs/47780472660/job/146499656891)
+The [isolated loopback failure job](https://github.com/scuba-sc/sc-mp/actions/runs/47785201695/job/146514292577)
 used the real helper, gateway, Core fixture and stock relay. [Failure summary](route-b-lab-failures.json)
-contains the messages and exit codes; the table distinguishes a player status
-from a gateway observation.
-The recorded smoke uses the superseded transport; it does not substitute for
-the failure run on the replacement.
+contains the reasons, status text and exit codes. The table distinguishes
+player emissions, operator diagnostics, and the mapping of a typed probe
+refusal to its player message.
 
 | Tested failure | Actual status text |
 | --- | --- |
@@ -67,15 +66,15 @@ the failure run on the replacement.
 | Wrong server pin | “This server's identity does not match your invite. Check with the host and get a fresh invite.” |
 | Silent gateway | “Couldn't reach the community server. Check your connection or ask the host whether it's available.” |
 | Explicit capacity refusal | “This session is full. Try again after someone leaves.” |
-| Wrong tunnel version, Core wire, application generation or player role | “Your multiplayer version doesn't match the server. Update to the same version as the host.” Captured at the gateway; the pinned probe deliberately tried each incompatible coordinate. |
+| Wrong tunnel version, Core wire, application generation or player role | “Your multiplayer version doesn't match the server. Update to the same version as the host.” The pinned probe observed `version_mismatch` for all four coordinates; the sentence is the production mapping, not an emitted player status in that probe. |
 | Relay unavailable after tunnel authorization | “The community server answered, but its game relay isn't responding. Ask the host to restart or check it.” Core never joined. |
 | Local port already bound | “Multiplayer couldn't open its local port. Close the other helper, then try Join again.” |
 | Duplicate without resume proof or non-pipe handoff | “Multiplayer couldn't start safely. Offline play is still available if its sandbox is ready.” |
 | Link loss, then either resume or lease expiry | “Connection lost. Trying to reconnect…”; terminal on expiry: “Couldn't reconnect. Join again to re-enter the session.” Short loss preserved the Core peer/seat; expiry did not silently admit a fresh session. |
 | Live invite revocation | “The host ended access for this invite. Contact the host for a new one.” A fresh attempt with the removed verifier was `invite_invalid`. |
 | Disallowed backend target or tampered audit | “Multiplayer configuration is invalid or unavailable.” Operator status; gateway did not listen. |
+| Non-stock relay timeout | `sco-relay: --loopback requires the stock peer_timeout_ms of 30000`. Operator diagnostic observed before bind. |
 | No explicit Join, wrong local source, or helper SIGTERM | No player error text. No pre-consent join; wrong local source never reached the forwarder; SIGTERM produced `stopped`, exit 0. A fresh explicit Join with a valid invite received a distinct Core peer identity. |
-
 
 ## Budget proposals — owner decision required
 

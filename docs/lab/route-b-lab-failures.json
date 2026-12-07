@@ -1,13 +1,17 @@
 {
   "schema": 1,
-  "head": "3b8fbf69a23728ea036ee39ab0ee4026ac629b0a",
+  "head": "13531abdeb407b554ce6e2da518b9deeccb4caf8",
   "inputs_sha256": {
-    "relay": "315a5f3a647d5e99e5fc6355e2aa740b8f3d7ae3d3fe8caefff99196176d68e6",
+    "relay": "c35524519b9b8ae9aad27566c556f3ed1873cad5c0a5756bad82981e8caf9f07",
     "core_peer": "fe65ab87c1dfe08d3f690bcef0f5d22cda8b52972d42877cbdac2c6190fffb25",
-    "link": "1ffbdbdd4d5a6f7b64be69b73ad33c33f0d824b80331510d5149b983b4c7e375",
-    "probe": "3742adc7df1824fd78d1b62298021f6065ada9c2529d4a49002703f99a74ec3f"
+    "link": "8fde1c7a5aa8cd8bb6e1f797262caa72afb6a3235462c0e525a6d0e93046427e",
+    "probe": "27381719b036d0505279a87610421d5f39819fb106a3005e04822c866201d432"
   },
   "cases": {
+    "nonstock_relay_timeout": {
+      "observed": "operator relay refused before bind",
+      "message": "sco-relay: --loopback requires the stock peer_timeout_ms of 30000"
+    },
     "without_explicit_join": {
       "observed": "no authorization or Core join; no player status emitted"
     },
@@ -20,31 +24,6 @@
     "gateway": {
       "exit": 0,
       "failures": [
-        {
-          "reason": "invite_invalid",
-          "message": "This invite is invalid or has expired. Ask the host for a new one.",
-          "retrying": false
-        },
-        {
-          "reason": "invite_expired",
-          "message": "This invite is invalid or has expired. Ask the host for a new one.",
-          "retrying": false
-        },
-        {
-          "reason": "version_mismatch",
-          "message": "Your multiplayer version doesn't match the server. Update to the same version as the host.",
-          "retrying": false
-        },
-        {
-          "reason": "handoff_refused",
-          "message": "Multiplayer couldn't start safely. Offline play is still available if its sandbox is ready.",
-          "retrying": false
-        },
-        {
-          "reason": "server_full",
-          "message": "This session is full. Try again after someone leaves.",
-          "retrying": false
-        },
         {
           "reason": "invite_revoked",
           "message": "The host ended access for this invite. Contact the host for a new one."
@@ -229,13 +208,14 @@
       "observed": "wrong source Core did not join or reach forwarder; no player status emitted"
     },
     "incompatible_control": {
-      "observed": "pinned probe refused separately for tunnel wire, Core wire, application generation and player role",
-      "message_source": "actual gateway status; ordinary helper cannot advertise the wrong coordinates"
+      "observed": "pinned probe received version_mismatch for tunnel wire, Core wire, application generation and player role",
+      "player_message": "Your multiplayer version doesn't match the server. Update to the same version as the host.",
+      "message_source": "production failure-code mapping; ordinary player was not used to send the wrong coordinates"
     },
     "production_launcher_sandbox": {
       "status": "not_assessed",
       "reason": "isolated Linux transport only; no game or launcher was run"
     }
   },
-  "hosted_run": "https://github.com/scuba-sc/sc-mp/actions/runs/47780472660/job/146499656891"
+  "hosted_run": "https://github.com/scuba-sc/sc-mp/actions/runs/47785201695/job/146514292577"
 }
