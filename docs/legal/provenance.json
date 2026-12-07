@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "files": {
+    "docs/legal/provenance.json": {"source": "sc-mp provenance inventory", "license": "GPL-3.0-only"},
+    "LICENSES/MIT.txt": {"source": "SPDX MIT license text as carried in sco-core LICENSES/MIT.txt", "license": "MIT"},
+    "plugins/multiplayer/sc_bridge/README.md": {"source": "sc-mp PR #29", "license": "GPL-3.0-only"},
+    "plugins/multiplayer/sc_bridge/bridge_selftest.cpp": {"source": "sc-mp PR #29", "license": "GPL-3.0-only"},
+    "plugins/multiplayer/sc_bridge/client.cpp": {"source": "sc-mp PR #29", "license": "GPL-3.0-only"},
+    "plugins/multiplayer/sc_bridge/client.h": {"source": "sc-mp PR #29", "license": "GPL-3.0-only"},
+    "plugins/multiplayer/sc_bridge/config.h": {"source": "sc-mp PR #29", "license": "GPL-3.0-only"},
+    "plugins/multiplayer/sc_bridge/sc_protocol.h": {
+      "source": "Original rules host protocol v1 header contributed by the copyright holder, scubamount; subsequently extended in sc-mp",
+      "license": "MIT",
+      "owner_grant": "2026-12-06, MIT for this shared header only"
+    }
+  }
+}

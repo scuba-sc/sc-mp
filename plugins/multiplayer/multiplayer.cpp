@@ -12,6 +12,10 @@
 #include <sc_entities.h>
 #include <sc_vehicles.h>
 #include "multiplayer_wire.h"
+#include "sc_bridge/client.h"
+#include <sc_spawn.h>
+#include <cstddef>
+#include <unordered_map>
 #include "relay_wire.h"
 #include "motion.h"
 #include <array>
@@ -41,6 +45,9 @@ const sc_actors_v1* actors=nullptr;
 const sc_entities_v1* entities=nullptr;
 const sc_vehicles_v1* vehicles=nullptr;
 const sco_plugin_info info={sizeof(sco_plugin_info),SCO_API_MAJOR,SCO_API_MINOR,"multiplayer","1.0.0","scubamount"};
+sc::bridge::Client* bridge=nullptr;   // rules host channel; nullptr when disabled or not joined
+bool bridgeTried=false;
+bool bridgeSaidHello=false;
 namespace rw=sco::relay::wire;
 namespace mpprotocol=sco::relay::wire::protocol;
 // A pose from this plugin must fit the relay's near_up / near.<slot> envelope (relay_wire.h), or nearby-only forwarding would drop it.
@@ -785,8 +792,128 @@ void ClearUnverified() {
     const uint64_t since=protocolWaitSince?protocolWaitSince:Now();
     ClearAdmission();protocolWaitSince=since;
 }
+// Server-created props: a server id is not a game id, so each spawn is remembered and
+// resolved to the game entity once it streams in (spawn_as returns the id at once).
+const sc_spawn_service_v1* g_spawn=nullptr;
+std::unordered_map<uint64_t,uint64_t> g_props;   // server id -> game entity id
+struct PendingMove { double x,y,z; };
+std::unordered_map<uint64_t,PendingMove> g_pendingMoves;   // moves that arrived before stream-in
+void BridgeEnsure() {
+    if(bridgeTried) return;
+    bridgeTried=true;
+    char enabled[8]={},host[64]={},pw[129]={};
+    if(!Read("bridge_enabled",enabled,sizeof(enabled)) || enabled[0]!='1') return;
+    std::string why;
+    sc::bridge::Config bcfg;
+    bcfg.enabled=true;
+    if(Read("bridge_host",host,sizeof(host)) && host[0]) bcfg.host=host;
+    bcfg.port=static_cast<uint16_t>(ReadInt("bridge_port",7777,1,65535));
+    if(Read("bridge_password",pw,sizeof(pw))) bcfg.password=pw;
+    auto* c=new sc::bridge::Client(bcfg);
+    if(!c->Start(&why)) { delete c; Log(SCO_LOG_WARN,"rules host bridge: %s",why.c_str()); return; }
+    bridge=c;
+    // spawn.entities 1.2 is what turns a server spawn into a real game entity. Gate on the
+    // spawn_as field so an older 1.0/1.1 table (which cannot name an owner) is not used.
+    if(api && api->size>offsetof(sco_api,query_service)) {
+        const void* t=nullptr;
+        if(api->query_service(SC_SPAWN_SERVICE_NAME,SC_SPAWN_SERVICE_VERSION,&t)==SCO_OK && t) {
+            const auto* sv=static_cast<const sc_spawn_service_v1*>(t);
+            if(sv->size>offsetof(sc_spawn_service_v1,spawn_as)) g_spawn=sv;
+        }
+    }
+    Log(SCO_LOG_INFO,"rules host bridge: %s:%u%s",bcfg.host.c_str(),unsigned(bcfg.port),
+        g_spawn?"":" (no spawn.entities 1.2: entity frames are received but not placed)");
+}
+// Pose reporting: sc_spatial->player_pose is the authoritative position in the player's zone.
+// Sent on its own schedule (bridge.pose_hz) so a slow server tick cannot starve it, and skipped
+// when nothing moved so an idle player costs no packets.
+uint64_t g_poseLastUs=0; double g_poseX=0,g_poseY=0,g_poseZ=0;
+void BridgePoseTick() {
+    if(!bridge||!spatial) return;
+    const uint64_t now=Now();                     // milliseconds (multiplayer.cpp's Now)
+    const double hz=bridge->cfg().pose_hz>0?bridge->cfg().pose_hz:10.0;
+    const uint64_t periodMs=uint64_t(1000.0/hz);
+    if(g_poseLastUs && now-g_poseLastUs<periodMs) return;
+    double pos[3]={},rot[4]={}; uint64_t zone=0;
+    if(spatial->player_pose(pos,rot,&zone)!=0) return;
+    // an idle player still reports every 5 periods so joiners learn where they are
+    if(now-g_poseLastUs<periodMs*5 && pos[0]==g_poseX && pos[1]==g_poseY && pos[2]==g_poseZ) return;
+    g_poseLastUs=now; g_poseX=pos[0]; g_poseY=pos[1]; g_poseZ=pos[2];
+    bridge->SendPose(pos[0],pos[1],pos[2]);
+}
+void BridgeDestroy() {
+    delete bridge;bridge=nullptr;bridgeTried=false;bridgeSaidHello=false;
+    g_props.clear();g_pendingMoves.clear();g_spawn=nullptr;
+}
+void BridgeChat(void*,const std::string& text) {
+    Log(SCO_LOG_INFO,"server: %s",text.c_str());
+}
+// Scoped: 1 global, 2 player, 3 entity. The plugin keeps the tags so a UI can ask for the
+// right bag the way KCD:MP's GetGlobalState / GetPlayerState / GetEntityState do.
+void BridgeBagScoped(void*,int scope,uint64_t id,const std::string& key,const std::string& value) {
+    static const char* kScope[]={"","global","player","entity"};
+    const char* s=(scope>=1&&scope<=3)?kScope[scope]:"?";
+    if(scope==1) Log(SCO_LOG_INFO,"bag %s %s=%s",s,key.c_str(),value.c_str());
+    else Log(SCO_LOG_INFO,"bag %s %llu %s=%s",s,(unsigned long long)id,key.c_str(),value.c_str());
+}
+void BridgeSpawn(void*,uint64_t sid,const std::string& cls,double x,double y,double z) {
+    static double off[3];
+    off[0]=x;off[1]=y;off[2]=z;
+    uint64_t id=0;
+    const char* err=g_spawn?g_spawn->spawn_as(self,cls.c_str(),off,&id):"spawn.entities unavailable";
+    if(err||!id) { Log(SCO_LOG_WARN,"bridge spawn %s failed: %s",cls.c_str(),err?err:"no id"); return; }
+    g_props[sid]=id;
+    Log(SCO_LOG_INFO,"bridge spawn %s -> game %llu (server %llu)",cls.c_str(),
+        (unsigned long long)id,(unsigned long long)sid);
+}
+// Moving mode entities. set_entity_transform is only valid once an entity has streamed in
+// (it answers 0 before then), so a move that arrives too early is kept and retried.
+bool TryBridgeMove(uint64_t id,const PendingMove& m) {
+    uint64_t zone=0;
+    if(!METHOD(entities,alive) || !entities->alive(id) ||
+       !METHOD(spatial,zone_of_entity) || !spatial->zone_of_entity(id,&zone)) return false;
+    const double rot[4]={0,0,0,1};
+    const double pos[3]={m.x,m.y,m.z};
+    return g_spawn->set_entity_transform(self,id,zone,pos,rot)!=0;
+}
+void BridgeMove(void*,uint64_t sid,double x,double y,double z) {
+    auto it=g_props.find(sid);
+    if(it==g_props.end()) return;
+    const PendingMove move{x,y,z};
+    if(TryBridgeMove(it->second,move)) g_pendingMoves.erase(sid);
+    else g_pendingMoves[sid]=move;
+}
+void BridgeFlushMoves() {
+    for(auto it=g_pendingMoves.begin();it!=g_pendingMoves.end();) {
+        if(TryBridgeMove(g_props.at(it->first),it->second)) it=g_pendingMoves.erase(it);
+        else ++it;
+    }
+}
+void BridgeDespawn(void*,uint64_t sid) {
+    g_pendingMoves.erase(sid);
+    auto it=g_props.find(sid);
+    if(it==g_props.end()) return;
+    // despawn belongs to sc_entities_v1, not sc_spawn_service_v1: an entity this plugin
+    // spawned through spawn_as is removed with entities->despawn(self, id).
+    if(entities) entities->despawn(self,it->second);
+    g_props.erase(it);
+}
+void BridgeEvent(void*,const std::string& name,const std::string& payload) {
+    Log(SCO_LOG_INFO,"event %s: %s",name.c_str(),payload.c_str());
+}
+void BridgeAck(void*,const std::string& line) {
+    Log(SCO_LOG_INFO,"server: %s",line.c_str());
+}
 void Tick(const char*,const void*,void*) {
     Services();RetryCleanup();
+    if(bridge) {
+        sc::bridge::Client::Handlers h;
+        h.on_chat=&BridgeChat;h.on_bag_scoped=&BridgeBagScoped;h.on_event=&BridgeEvent;h.on_ack=&BridgeAck;
+        h.on_entity_spawn=&BridgeSpawn;h.on_entity_remove=&BridgeDespawn;h.on_entity_move=&BridgeMove;
+        bridge->Pump(h);
+        BridgeFlushMoves();
+        BridgePoseTick();
+    }
     const bool active=Active() && State().state!=SC_PRIVATE_SESSION_IDLE;
     if(!active) { if(wasActive || !peers.empty()) Clear();wasActive=false;UpdatePanel();return; }
     wasActive=true;
@@ -804,6 +931,8 @@ void Tick(const char*,const void*,void*) {
     const uint64_t now=Now();
     if(UnverifiedCount()) { if(!protocolWaitSince) protocolWaitSince=now; } else protocolWaitSince=0;
     if(!lastProtocol || now-lastProtocol>=3000) { SendProtocol();Announce(true);lastProtocol=now; }
+    BridgeEnsure();
+    if(bridge && cfg.name[0] && !bridgeSaidHello) { bridge->Hello(cfg.name); bridgeSaidHello=true; }
     if(!lastSend || now-lastSend>=100) {
         lastSend=now;mpwire::Pose pose{};
         if(Capture(pose) && METHOD(net,send_channel)) {
@@ -830,6 +959,7 @@ void Unload() {
     if(METHOD(widgets,remove_panel)) widgets->remove_panel(self,panelId);
     if(METHOD(net,unregister_channel)) for(unsigned i=0;i<registeredChannels;++i) net->unregister_channel(self,channels[i]);
     if(METHOD(api,unsubscribe)) { api->unsubscribe(self,"tick",Tick);api->unsubscribe(self,SCO_NET_EVENT_STATE,OnState);api->unsubscribe(self,SCO_NET_EVENT_PEER,OnPeer); }
+    BridgeDestroy();
     Wipe(cfg.pass,sizeof(cfg.pass));cleanup.clear();peers.clear();panelLive=wasActive=false;registeredChannels=0;
     api=nullptr;self=nullptr;net=nullptr;broker=nullptr;store=nullptr;widgets=nullptr;spatial=nullptr;poses=nullptr;actors=nullptr;entities=nullptr;vehicles=nullptr;
 }

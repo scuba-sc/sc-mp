@@ -106,5 +106,6 @@ how it looks in game is left to testers. Rules and limits: [plugins/multiplayer/
 
 ## Licence
 
-GPL-3.0-only ([LICENSE](LICENSE)). Where it came from: [PROVENANCE.md](PROVENANCE.md). How to contribute, and
-where the relay server lives: [CONTRIBUTING.md](CONTRIBUTING.md).
+The rules wire header [`sc_protocol.h`](plugins/multiplayer/sc_bridge/sc_protocol.h) is
+[MIT](LICENSES/MIT.txt); the rest of sc-mp stays GPL-3.0-only ([LICENSE](LICENSE)).
+See [PROVENANCE.md](PROVENANCE.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
