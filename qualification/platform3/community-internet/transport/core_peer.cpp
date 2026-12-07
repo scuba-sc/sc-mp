@@ -4,6 +4,7 @@
 #include "plugins/multiplayer/multiplayer_wire.h"
 #include "plugins/multiplayer/relay_wire.h"
 #include "sco/net/core.h"
+#include "sco/net/scope.h"
 #include "sco/net/udp.h"
 #include <algorithm>
 #include <charconv>
