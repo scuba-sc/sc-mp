@@ -3,7 +3,8 @@ name: Route B focused diagnosis
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    # One focused run on opening the draft; don't repeat it on the evidence-only push.
+    types: [opened, reopened]
 
 permissions:
   contents: read
