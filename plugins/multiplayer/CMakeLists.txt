@@ -42,9 +42,8 @@ install(TARGETS sc-offline-multiplayer LIBRARY DESTINATION data/plugins/multipla
 install(FILES "${CMAKE_BINARY_DIR}/plugins/multiplayer/plugin.ini"
   DESTINATION data/plugins/multiplayer COMPONENT multiplayer)
 
-# Bridge self-test: config parsing + a live protocol round trip. Needs an sc-server to talk to at
-# run time; with none it fails fast, so it is opt-in.
-option(SCO_BRIDGE_SELFTEST "Build the sc-server bridge self-test" OFF)
+# The config and wire checks are local; the opt-in round trip needs a running rules host.
+option(SCO_BRIDGE_SELFTEST "Build the rules protocol v1 bridge self-test" OFF)
 if(SCO_BRIDGE_SELFTEST)
   enable_testing()
   add_executable(sc-bridge-selftest sc_bridge/bridge_selftest.cpp sc_bridge/client.cpp)
