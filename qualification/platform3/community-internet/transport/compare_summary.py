@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Reduce immutable paired receipts to per-profile medians, spread and observations."""
+import argparse
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+import statistics
+
+from baseline import COUNTS, PROFILES, digest
+
+REPETITIONS = range(1, 6)
+
+
+def spread(values):
+    if not values:
+        return None
+    return {"n": len(values), "min": round(min(values), 5), "median": round(statistics.median(values), 5),
+            "max": round(max(values), 5)}
+
+
+def extract(run):
+    workload = run["workload"]
+    result = {f"join_{key}_ms": workload["join_ms"][key] for key in ("p50", "p99", "max")}
+    result["core_join_p50_ms"] = workload["core_join_ms"]["p50"]
+    reconnect = workload["reconnect_per_player"].values()
+    if reconnect:
+        for name in ("restore_to_ready_ms", "join_to_ready_ms", "core_join_to_ready_ms"):
+            result[f"rejoin_{name}_max"] = max(p[name] for p in reconnect)
+    for cohort, channels in workload["cohorts"].items():
+        for label, channel in channels.items():
+            prefix = f"{cohort}_{label}"
+            for p in ("p50", "p90", "p99", "p99.9", "max"):
+                result[f"{prefix}_{p}_ms"] = channel["delivery_ms"][p]
+            result[f"{prefix}_rfc3550_stream_p99_ms"] = channel["rfc3550_final_stream_jitter_ms"]["p99"]
+            result[f"{prefix}_abs_ipdv_p99_ms"] = channel["ipdv_abs_ms"]["p99"]
+            for name in ("delivery_ratio", "deliveries", "unconfirmed_queued_copies", "offered_recipient_copies"):
+                result[f"{prefix}_{name}"] = channel[name]
+    hops = run["queue_observations"]["hops"]
+    for group, rows in (("qdisc", [q for q in hops.values() if "packets" in q["peak"]]),
+                        ("udp", [q for q in hops.values() if "rx_bytes" in q["peak"]])):
+        result[f"{group}_drops"] = sum(q["observed_drops"] for q in rows)
+        for metric in ("packets", "bytes") if group == "qdisc" else ("rx_bytes", "tx_bytes"):
+            result[f"{group}_max_{metric}"] = max(q["peak"][metric] for q in rows)
+    rss = run["queue_observations"]["relay_rss_kib"]
+    result.update(relay_rss_max_kib=rss["max"], relay_rss_growth_kib=rss["last"] - rss["first"],
+                  core_send_queue_full=sum(p.get("queue_full", 0) for p in workload["send_outcomes"].values()))
+    for channel, pair in run.get("slow_peer_delta_vs_matched_clean", {}).items():
+        result.update({f"slow_vs_control_{channel}_{metric}": val for metric, val in pair.items()})
+    if run.get("candidate"):
+        stats = run["candidate"]
+        for kind in ("gateway", "helper"):
+            counters = [counter for name, stage in stats.items() if name.startswith(kind) for counter in stage["counters"]]
+            for key in ("drop_full", "drop_expired", "drop_invalid", "drop_transport"):
+                result[f"{kind}_{key}"] = sum(r[key] for r in counters)
+            for key in ("queue_high_water_datagrams", "queue_high_water_bytes"):
+                result[f"{kind}_{key}"] = max(r[key] for r in counters)
+            result[f"{kind}_resumes"] = sum(stage["resume_count"] for name, stage in stats.items() if name.startswith(kind))
+    return result
+
+
+def grouped(records):
+    results = defaultdict(list)
+    for row in records:
+        for key, val in row.items():
+            if val is not None:
+                results[key].append(val)
+    return {key: spread(vals) for key, vals in results.items()}
+
+
+def reduce_receipts(sources):
+    expected = {(n, profile, rep) for n in COUNTS for profile in PROFILES for rep in REPETITIONS}
+    traces = {}
+    input_identities = set()
+    for path in sources:
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if row["schema"] != 1 or not isinstance(row["runs"], dict) or set(row["runs"]) != {"direct", "candidate"}:
+            raise ValueError(f"invalid paired receipt: {path.parent.name}")
+        expected_key = row["players"], row["profile"], row["repeat"]
+        if expected_key not in expected or expected_key in traces:
+            raise ValueError(f"unexpected or duplicate repetition: {expected_key}")
+        traces[expected_key] = (row["runs"], digest(path))
+        input_identities.add((row["head"], row["core"], row["runner"], tuple(sorted(row["inputs_sha256"].items()))))
+    if len(input_identities) != 1 or set(traces) != expected:
+        raise ValueError(f"incomplete or mixed-source matrix; missing {sorted(expected - set(traces))}")
+    head, core, run_url, binaries = input_identities.pop()
+    result = {"schema": 1, "head": head, "core": core, "hosted_run": run_url, "inputs_sha256": dict(binaries),
+              "repetitions_per_cell": len(REPETITIONS), "cells": []}
+    for n in COUNTS:
+        for name in PROFILES:
+            lanes, differences, hashes = defaultdict(list), [], []
+            failures = defaultdict(Counter)
+            signals = defaultdict(Counter)
+            for rep in REPETITIONS:
+                runs, identity = traces[n, name, rep]
+                hashes.append(identity)
+                pair = {}
+                for kind, run in runs.items():
+                    if run["status"] == "measured":
+                        pair[kind] = extract(run)
+                        lanes[kind].append(pair[kind])
+                        if kind == "candidate":
+                            for state in run["candidate"].values():
+                                for event in state["failure_status"]:
+                                    signals[kind][event["reason"]] += 1
+                    else:
+                        failures[kind][run["detail"]] += 1
+                if len(pair) == 2:
+                    differences.append({key: pair["candidate"][key] - val for key, val in pair["direct"].items()
+                                        if val is not None and pair["candidate"].get(key) is not None})
+            result["cells"].append({"players": n, "profile": name, "receipt_sha256_by_repeat": hashes,
+                                    "measured": {lane: len(lanes[lane]) for lane in ("direct", "candidate")},
+                                    "direct": grouped(lanes["direct"]), "candidate": grouped(lanes["candidate"]),
+                                    "candidate_minus_direct": grouped(differences), "lane_failures": failures,
+                                    "emitted_failure_counts": signals})
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("inputs", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    result = reduce_receipts(sorted(args.inputs.glob("*/pair.json")))
+    with args.out.open("x", encoding="utf-8") as out:
+        out.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    main()

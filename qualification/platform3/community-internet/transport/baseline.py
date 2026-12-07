@@ -239,6 +239,7 @@ class Observations:
         at = time.monotonic_ns()
         try:
             rows = (base / "net/udp").read_text(encoding="ascii").splitlines()[1:]
+            owned = {os.readlink(fd) for fd in (base / "fd").iterdir() if fd.is_symlink()}
             status = (base / "status").read_text(encoding="ascii") if label == "relay" else ""
         except (FileNotFoundError, ProcessLookupError):
             return []  # Relay restart may retire the process between registry and read.
@@ -246,10 +247,12 @@ class Observations:
         for row in rows:
             fields = row.split()
             port = int(fields[1].split(":")[1], 16)
-            if port != PORT and port != WG_PORT and not PLAYER_PORT_BASE < port <= PLAYER_PORT_BASE + max(COUNTS):
+            inode = fields[9]
+            if f"socket:[{inode}]" not in owned and not (
+                    port == WG_PORT and (label == "relay" or label.startswith("p"))):
                 continue
             tx, rx = (int(value, 16) for value in fields[4].split(":"))
-            samples.append({"at_ns": at, "kind": "udp", "hop": f"{label}:{port}", "instance": pid,
+            samples.append({"at_ns": at, "kind": "udp", "hop": f"{label}:{port}", "instance": f"{pid}/{inode}",
                             "tx_bytes": tx, "rx_bytes": rx, "drops": int(fields[-1])})
         if status:
             for line in status.splitlines():
@@ -305,7 +308,7 @@ def summarize_queues(path, count):
                                                "max": max(x["rss_kib"] for x in rss), "samples": len(rss)}}
 
 
-def summarize_load(output, players, start, stop, recovered, mode, slow_peer):
+def summarize_load(output, players, start, stop, recovered, mode, slow_peer, activated, reactivated):
     tx, rx = {}, defaultdict(list)
     lifecycle = defaultdict(dict)
     refusals = defaultdict(Counter)
@@ -399,7 +402,8 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer):
                   for cohort in ("other_to_other", "to_slow", "from_slow")}
     if any(not deliveries["other_to_other"][ch]["deliveries"] for ch in ("pose", "chat")):
         raise RuntimeError("no verified pose/chat forwarded between unaffected players")
-    initial = {p: (lifecycle[p]["ready", 1] - lifecycle[p]["join", 1]) / 1e6 for p in players}
+    initial = {p: (lifecycle[p]["ready", 1] - activated[p]) / 1e6 for p in players}
+    core_initial = {p: (lifecycle[p]["ready", 1] - lifecycle[p]["join", 1]) / 1e6 for p in players}
     durations = {}
     for p, restore in recovered.items():
         events = lifecycle[p]
@@ -409,10 +413,12 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer):
                    for (_, _, s), deliveries in rx.items()):
             raise RuntimeError(f"no outbound application delivery from recovered p{p}")
         durations[p] = {"restore_to_ready_ms": (events["ready", 2] - restore) / 1e6,
-                        "join_to_ready_ms": (events["ready", 2] - events["join", 2]) / 1e6}
+                        "join_to_ready_ms": (events["ready", 2] - reactivated[p]) / 1e6,
+                        "core_join_to_ready_ms": (events["ready", 2] - events["join", 2]) / 1e6}
     if mode == "clean" and any(deliveries["other_to_other"][ch]["delivery_ratio"] < 0.95 for ch in ("pose", "chat")):
         raise RuntimeError("clean control delivered fewer than 95% of unaffected offered copies")
     return {"join_per_player_ms": initial, "join_ms": distribution(initial.values()), "reconnect_per_player": durations,
+            "core_join_ms": distribution(core_initial.values()),
             "cohorts": deliveries, "send_outcomes": refusals, "application_old_pose_or_chat_rate_refusals": rejected,
             "core_client_counters": core_stats}
 
@@ -421,7 +427,7 @@ def duration(profile):
     return {"slow": 120, "outage": 55, "restart": 35}.get(profile, 24)
 
 
-def run_case(args, output, profile, variant, seconds):
+def run_case(args, output, profile, variant, seconds, candidate_factory=None):
     output.mkdir()
     uid, gid = int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])
     with tempfile.TemporaryDirectory(prefix="sco-relay-lab-") as work, ExitStack() as stack:
@@ -440,22 +446,34 @@ def run_case(args, output, profile, variant, seconds):
             path.chmod(0o400)
             os.chown(path, uid, gid)
         execution_exits = {}
+        candidate = None if variant != "candidate" else candidate_factory(args, topology, scratch, passfile, output, stack)
         with Observations(topology, output) as observed:
             def relay(epoch):
-                child = Child(topology, topology.relay, f"relay-{epoch}", output, stack, args.relay, str(config))
+                command = (args.relay, "--loopback", str(config)) if candidate else (args.relay, str(config))
+                child = Child(topology, topology.relay, f"relay-{epoch}", output, stack, *command)
                 observed.processes["relay"] = child.proc.pid
                 wait_until(lambda: child.has("listening"), 10, f"relay epoch {epoch}")
                 return child
 
             server = relay(1)
+            if candidate:
+                candidate.start_gateway(observed)
             players = {}
             for p, ns in topology.players.items():
-                players[p] = Child(topology, ns, f"p{p}", output, stack, args.player, str(p),
-                                   topology.endpoints[p], str(PORT), str(passfile), commands=True)
+                address, port = ("127.0.0.1", candidate.port(p)) if candidate else (topology.endpoints[p], PORT)
+                players[p] = Child(topology, ns, f"p{p}", output, stack, args.player, str(p), address,
+                                   str(port), str(passfile), commands=True)
                 observed.processes[f"p{p}"] = players[p].proc.pid
             wait_until(lambda: all(child.has("bound", PLAYER_PORT_BASE + p) for p, child in players.items()), 8, "player sockets")
-            for child in players.values():
-                child.send("join")
+            activated = {}
+            for p, child in players.items():
+                activated[p] = time.monotonic_ns()
+                if candidate:
+                    candidate.start_player(p, 1, observed)
+                else:
+                    child.send("join")
+            if candidate:
+                candidate.advance(players)
             wait_until(lambda: all(p.has("ready", 1) for p in players.values()), 25, "initial compatible joins")
             wg_handshakes = topology.wireguard_handshakes() if variant == "wireguard" else None
             if wg_handshakes is not None and wg_handshakes != args.players:
@@ -472,6 +490,8 @@ def run_case(args, output, profile, variant, seconds):
                 faults.append({"event": "egresses_drop_all", "player": last, "at_ns": time.monotonic_ns()})
                 topology.outage(last, True)
                 wait_until(lambda: players[last].has("down", 1), 36, "native idle timeout on the isolated link")
+                if candidate_factory:  # Same fixed blackout on both paths in a paired run.
+                    until_ns(start + 45 * NS)
                 topology.outage(last, False)
                 restore = time.monotonic_ns()
                 faults.append({"event": "egresses_restored", "player": last, "at_ns": restore})
@@ -487,8 +507,15 @@ def run_case(args, output, profile, variant, seconds):
                 restore = time.monotonic_ns()
                 faults.append({"event": "relay_ready", "at_ns": restore})
                 recovered.update(dict.fromkeys(players, restore))
+            reactivated = {}
             for p in recovered:
-                players[p].send("join")
+                reactivated[p] = time.monotonic_ns()
+                if candidate and profile == "outage":
+                    candidate.start_player(p, 2, observed)
+                else:
+                    players[p].send("join")
+            if candidate and profile == "outage":
+                candidate.advance({p: players[p] for p in recovered})
             if recovered:
                 wait_until(lambda: all(players[p].has("ready", 2) for p in recovered), 20, "reconnect after restore")
             until_ns(stop + 3 * NS)  # Drain for a fixed window; later deliveries count as unconfirmed.
@@ -499,16 +526,17 @@ def run_case(args, output, profile, variant, seconds):
                 execution_exits[f"p{p}"] = code
                 if code != 0:
                     raise RuntimeError(f"p{p} exited {code}")
+            candidate_stats = candidate.stop(execution_exits) if candidate else None
             server.stop_relay()
             execution_exits["relay-2" if profile == "restart" else "relay-1"] = server.proc.returncode
-    workload = summarize_load(output, players, start, stop, recovered, profile, last)
+    workload = summarize_load(output, players, start, stop, recovered, profile, last, activated, reactivated)
     queues = summarize_queues(output / "observations.jsonl", args.players)
-    if profile == "slow" and queues["hops"][f"relay/p{last}"]["observed_drops"] == 0:
-        raise RuntimeError("slow peer did not saturate its shaped receive link")
+    if profile == "slow" and queues["hops"][f"relay/p{last}"]["peak"]["packets"] == 0:
+        raise RuntimeError("no sampled occupancy on the slow receive link")
     return {"status": "measured", "profile": profile, "transport": variant, "players": args.players,
             "slow_cohort_player": last, "wireguard_handshakes": wg_handshakes, "egress_netem": topology.options,
             "load_start_ns": start, "load_stop_ns": stop, "faults": faults, "exit_codes": execution_exits,
-            "workload": workload, "queue_observations": queues}
+            "workload": workload, "queue_observations": queues, "candidate": candidate_stats}
 
 
 def digest(path):

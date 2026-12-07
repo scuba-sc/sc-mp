@@ -2,8 +2,6 @@
 name: route B private-path baseline
 
 on:
-  push:
-    branches: [agent/mp-route-b-lab]
   workflow_dispatch:
 
 permissions:

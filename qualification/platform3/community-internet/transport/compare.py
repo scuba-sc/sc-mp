@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""One paired stock-direct / Route B workload on the same isolated hosted runner."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+import time
+
+from baseline import (Child, COUNTS, PLAYER_PORT_BASE, PORT, PROFILES, checked, delta,
+                      digest, duration, run_case, wait_until)
+
+GATEWAY_PORT = 64300
+HELPER_PORT = 64400
+STAT_FIELDS = ("rx_datagrams", "tx_datagrams", "drop_full", "drop_expired", "drop_invalid",
+               "drop_transport", "queue_high_water_datagrams", "queue_high_water_bytes")
+
+
+class Status(Child):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.records = []
+
+    def poll(self):
+        while True:
+            position = self.read.tell()
+            line = self.read.readline()
+            if not line.endswith("\n"):
+                self.read.seek(position)
+                return
+            record = json.loads(line)
+            if record.get("v") != 1 or not isinstance(record.get("event"), str):
+                raise RuntimeError(f"{self.path.stem}: invalid helper status record")
+            self.records.append(record)
+
+    def observed(self, kind, **fields):
+        self.poll()
+        return any(r["event"] == kind and all(r.get(k) == v for k, v in fields.items()) for r in self.records)
+
+    def last_failure(self):
+        self.poll()
+        return next((r for r in reversed(self.records) if r["event"] == "failure"), None)
+
+    def require_live(self):
+        if self.proc.poll() is not None:
+            failure = self.last_failure() or {}
+            raise RuntimeError(f"{self.path.stem}: exit {self.proc.returncode}: {failure.get('reason', 'no failure reason')}")
+
+    def summary(self):
+        self.poll()
+        rows = {}
+        for r in self.records:
+            if r["event"] != "counters":
+                continue
+            if r.get("stage") not in {"udp_to_quic", "quic_to_udp"} or any(
+                    type(r.get(k)) is not int or r[k] < 0 for k in STAT_FIELDS):
+                raise RuntimeError(f"{self.path.stem}: invalid forwarding counters")
+            rows[(r.get("peer"), r["stage"])] = r
+        return {"counters": list(rows.values()),
+                "failure_status": [r for r in self.records if r["event"] == "failure"],
+                "resume_count": sum(r["event"] == "ready" and r.get("resumed") is True for r in self.records)}
+
+
+class Candidate:
+    def __init__(self, args, topology, scratch, passfile, output, stack):
+        self.top, self.output, self.stack = topology, output, stack
+        self.link, self.probe = args.link, args.probe
+        self.dir = scratch / "link"
+        self.dir.mkdir(mode=0o700)
+        os.chown(self.dir, topology.uid, topology.gid)
+        identity = topology.launch(topology.relay, self.probe, "identity", str(self.dir), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        try:
+            stdout, _ = identity.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            identity.kill()
+            identity.communicate()
+            raise
+        self.pin = stdout.strip()
+        if identity.returncode or len(self.pin) != 64 or not all(c in "0123456789abcdef" for c in self.pin):
+            raise RuntimeError("test-only identity creation failed")
+        (self.dir / "private-key.pem").chmod(0o400)
+        self.lifetime = int(time.time()) + 1800
+        self.active = {}
+        self.retired = {}
+        self.tokens = {p: secrets.token_hex(32) for p in topology.players}
+        self.protect("tokens.json", [dict(id=f"lab-{p}", expires_unix=self.lifetime,
+                                          sha256=hashlib.sha256(bytes.fromhex(token)).hexdigest())
+                                      for p, token in self.tokens.items()])
+        self.protect("audit-key", secrets.token_hex(32))
+        self.config = self.protect("gateway.json", dict(listen=f"0.0.0.0:{GATEWAY_PORT}", relay=f"127.0.0.1:{PORT}",
+                                   certificate="certificate.pem", private_key="private-key.pem",
+                                   relay_passphrase_file=str(passfile), tokens_file="tokens.json", audit_log="audit.ndjson",
+                                   audit_key_file="audit-key", max_players=len(self.tokens)))
+
+    def protect(self, name, datum):
+        path = self.dir / name
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        with os.fdopen(fd, "w", encoding="ascii") as out:
+            out.write(datum if isinstance(datum, str) else json.dumps(datum))
+            os.fchown(out.fileno(), self.top.uid, self.top.gid)
+        return str(path)
+
+    @staticmethod
+    def port(p):
+        return HELPER_PORT + p
+
+    def start_gateway(self, observed):
+        self.gateway = Status(self.top, self.top.relay, "gateway", self.output, self.stack,
+                              self.link, "gateway", "--config", self.config)
+        observed.processes["gateway"] = self.gateway.proc.pid
+        def listening():
+            self.gateway.require_live()
+            return self.gateway.observed("listening", port=GATEWAY_PORT)
+        wait_until(listening, 10, "isolated gateway listener")
+
+    def start_player(self, player, epoch, observed):
+        if player in self.active:
+            label, old = self.active.pop(player)
+            code = old.proc.wait(timeout=5)
+            failure = old.last_failure() or {}
+            if not code or failure.get("reason") not in ("network_lost", "relay_down", "handoff_refused"):
+                raise RuntimeError(f"{label}: long outage did not terminate the previous helper")
+            self.retired[label] = (code, old.summary())
+        label = f"helper-{player}-{epoch}"
+        invite = self.protect(f"invite-{player}-{epoch}.json", dict(gateway=f"{self.top.endpoints[player]}:{GATEWAY_PORT}",
+                              server_name="route-b.test", spki_sha256=self.pin, token=self.tokens[player],
+                              expires_unix=self.lifetime))
+        helper = Status(self.top, self.top.players[player], label, self.output, self.stack,
+                        self.link, "player", "--invite-file", invite, "--local-port", str(self.port(player)),
+                        "--local-peer-port", str(PLAYER_PORT_BASE + player))
+        self.active[player] = (label, helper)
+        observed.processes[label] = helper.proc.pid
+
+    def advance(self, players):
+        pending = dict(players)
+        def authorize_then_join():
+            for p, core in list(pending.items()):
+                _, helper = self.active[p]
+                helper.require_live()
+                if helper.observed("ready", resumed=False):
+                    core.send("join")
+                    del pending[p]
+            return not pending
+        wait_until(authorize_then_join, 10, "authorized candidate tunnels")
+
+    def stop(self, exits):
+        for _, helper in self.active.values():
+            if helper.proc.poll() is None:
+                helper.proc.send_signal(signal.SIGTERM)
+        stats = {}
+        for p, (label, helper) in self.active.items():
+            exits[label] = helper.proc.wait(timeout=8)
+            stats[label] = helper.summary()
+            if not stats[label]["counters"]:
+                raise RuntimeError(f"{label}: no transport counters")
+        self.gateway.proc.send_signal(signal.SIGTERM)
+        exits["gateway"] = self.gateway.proc.wait(timeout=8)
+        stats["gateway"] = self.gateway.summary()
+        if exits["gateway"] or not stats["gateway"]["counters"]:
+            raise RuntimeError("gateway did not exit cleanly with counters")
+        # Expected fault termination is evidence, not a hidden CI pass or a lost process lifetime.
+        for label, (code, summary) in self.retired.items():
+            exits[label] = code
+            stats[label] = summary
+        return stats
+
+
+def args_for_pair():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("relay", "player", "link", "probe"):
+        parser.add_argument(f"--{flag}", type=lambda p: str(Path(p).resolve(strict=True)), required=True)
+    parser.add_argument("--players", type=int, choices=COUNTS, required=True)
+    parser.add_argument("--profile", choices=PROFILES, required=True)
+    parser.add_argument("--repeat", type=int, choices=range(1, 6), required=True)
+    parser.add_argument("--head", required=True)
+    parser.add_argument("--core", required=True)
+    parser.add_argument("--runner", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if os.geteuid() or int(os.environ.get("SUDO_UID", "0")) <= 0 or int(os.environ.get("SUDO_GID", "0")) <= 0:
+        parser.error("run with sudo from an unprivileged user on a disposable Linux runner")
+    return args
+
+
+def main():
+    args = args_for_pair()
+    args.out.mkdir()
+    receipt = {"schema": 1, "head": args.head, "core": args.core, "runner": args.runner,
+               "kernel": os.uname().release, "tc": checked("tc", "-V").strip(),
+               "inputs_sha256": {name: digest(getattr(args, name)) for name in ("relay", "player", "link", "probe")},
+               "repeat": args.repeat, "players": args.players, "profile": args.profile, "runs": {}}
+    try:
+        for variant in ("direct", "candidate") if args.repeat % 2 else ("candidate", "direct"):
+            try:
+                if args.profile == "slow":
+                    control = run_case(args, args.out / f"{variant}-control", "clean", variant, duration("slow"), Candidate)
+                result = run_case(args, args.out / variant, args.profile, variant, duration(args.profile), Candidate)
+                if args.profile == "slow":
+                    result["slow_peer_delta_vs_matched_clean"] = delta(control, result, "other_to_other")
+                    result["matched_clean"] = control
+                receipt["runs"][variant] = result
+            except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                # Retain the paired lane even when its companion fails to join or recover.
+                receipt["runs"][variant] = {"status": "failed", "exception": type(exc).__name__, "detail": str(exc)}
+    finally:
+        (args.out / "pair.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    if any(r["status"] != "measured" for r in receipt["runs"].values()):
+        raise SystemExit("A paired lane did not complete; inspect pair.json and redacted process logs")
+
+
+if __name__ == "__main__":
+    main()

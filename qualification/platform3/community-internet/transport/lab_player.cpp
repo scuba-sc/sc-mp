@@ -379,8 +379,9 @@ int main(int argc, char **argv) {
     if (!std::getline(input, pass) || pass.empty())
       throw std::runtime_error("missing lab passphrase");
     std::string why;
-    auto socket = net::udp::Socket::Open(
-        static_cast<uint16_t>(kPlayerPortBase + id), false, &why);
+    auto socket =
+        net::udp::Socket::Open(static_cast<uint16_t>(kPlayerPortBase + id),
+                               std::string_view(argv[2]) == "127.0.0.1", &why);
     if (!socket)
       throw std::runtime_error("cannot open player socket: " + why);
     return Player(id, *socket, endpoint, std::move(pass)).Run();

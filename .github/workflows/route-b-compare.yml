@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Route B matched lab
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: true
+          persist-credentials: false
+      - name: Build one stock relay, workload stand-in and the locked link binaries
+        run: |
+          test "$(git rev-parse :external/sco-core)" = "$(git -C external/sco-core rev-parse HEAD)"
+          cargo +stable build --locked --release --manifest-path platform3/community-internet/transport/Cargo.toml -p sco-route-b --bin sco-route-b --example route_b_probe
+          built="$PWD/platform3/community-internet/transport/target/release"
+          env -u SCO_CORE_DIR cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            "-DSC_MP_ROUTE_B_EXECUTABLE=$built/sco-route-b" "-DSC_MP_ROUTE_B_PROBE=$built/examples/route_b_probe"
+          cmake --build build --target sco-relay route-b-lab-player route_b_core_peer --parallel 4
+          mkdir lab-inputs
+          cp build/server/sco-relay build/route-b-lab-player build/server/tests/route_b_core_peer \
+            "$built/sco-route-b" "$built/examples/route_b_probe" lab-inputs/
+          git rev-parse HEAD > lab-inputs/sc-mp
+          git -C external/sco-core rev-parse HEAD > lab-inputs/sco-core
+          (cd lab-inputs && sha256sum sco-relay route-b-lab-player route_b_core_peer sco-route-b route_b_probe sc-mp sco-core > checksums)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: route-b-comparison-inputs
+          path: lab-inputs/
+          if-no-files-found: error
+
+  paired:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        players: ${{ fromJSON(inputs.full && '[3,15]' || '[3]') }}
+        profile: ${{ fromJSON(inputs.full && '["slow","outage","restart","clean","rtt20","rtt80","rtt200","random1","random3","random5","burst1","burst3","burst5","reorder"]' || '["clean"]') }}
+        repeat: ${{ fromJSON(inputs.full && '[1,2,3,4,5]' || '[1]') }}
+    env:
+      PROFILE: ${{ matrix.profile }}
+      PLAYERS: ${{ matrix.players }}
+      REPETITION: ${{ matrix.repeat }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: route-b-comparison-inputs
+          path: lab-inputs
+      - name: Run the paired exact-head workload
+        run: |
+          test "$(< lab-inputs/sc-mp)" = "$(git rev-parse HEAD)"
+          test "$(< lab-inputs/sco-core)" = "$(git rev-parse :external/sco-core)"
+          (cd lab-inputs && sha256sum -c checksums)
+          chmod +x lab-inputs/{sco-relay,route-b-lab-player,sco-route-b,route_b_probe}
+          sudo python3 -B qualification/platform3/community-internet/transport/compare.py \
+            --relay lab-inputs/sco-relay --player lab-inputs/route-b-lab-player \
+            --link lab-inputs/sco-route-b --probe lab-inputs/route_b_probe \
+            --head "$(< lab-inputs/sc-mp)" --core "$(< lab-inputs/sco-core)" \
+            --runner "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            --profile "$PROFILE" --players "$PLAYERS" --repeat "$REPETITION" --out "$RUNNER_TEMP/route-b-pair"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: route-b-pair-${{ matrix.players }}-${{ matrix.profile }}-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/route-b-pair/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: route-b-receipt-${{ matrix.players }}-${{ matrix.profile }}-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/route-b-pair/pair.json
+          if-no-files-found: error
+
+  failures:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: route-b-comparison-inputs
+          path: lab-inputs
+      - name: Capture redacted refusal and recovery outcomes on isolated loopback
+        run: |
+          test "$(< lab-inputs/sc-mp)" = "$(git rev-parse HEAD)"
+          test "$(< lab-inputs/sco-core)" = "$(git rev-parse :external/sco-core)"
+          (cd lab-inputs && sha256sum -c checksums)
+          chmod +x lab-inputs/{sco-relay,route_b_core_peer,sco-route-b,route_b_probe}
+          ns="route-b-failures-$GITHUB_RUN_ID"
+          sudo ip netns add "$ns"
+          trap 'sudo ip netns delete "$ns"' EXIT
+          sudo ip -n "$ns" link set lo up
+          sudo ip netns exec "$ns" setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups --no-new-privs \
+            python3 -B qualification/platform3/community-internet/transport/route_failures.py \
+              --relay lab-inputs/sco-relay --core-peer lab-inputs/route_b_core_peer \
+              --link lab-inputs/sco-route-b --probe lab-inputs/route_b_probe \
+              --head "$(< lab-inputs/sc-mp)" --out "$RUNNER_TEMP/route-b-failures.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: route-b-failures
+          path: ${{ runner.temp }}/route-b-failures.json
+          if-no-files-found: error
+
+  summary:
+    if: ${{ always() && inputs.full && needs.build.result == 'success' }}
+    needs: [build, paired]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: route-b-receipt-*
+          path: route-b-receipts
+      - name: Check receipt identity and reduce five paired repetitions per profile
+        run: python3 -B qualification/platform3/community-internet/transport/compare_summary.py route-b-receipts --out route-b-summary.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: route-b-summary
+          path: route-b-summary.json
+          if-no-files-found: error
