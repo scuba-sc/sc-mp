@@ -775,13 +775,17 @@ struct Result {
     double frozenMs = 0, maxJump = 0, rms = 0, lagMs = 0;
 };
 
-// Frames from 3 s to 20 s. A freeze: at least 4 frames in a row (67 ms) in which the ghost moves less than a
-// quarter of what the player does. A jump: a frame in which it moves more than 3 times that.
+// Frames from 3 s to 20 s. A freeze lasts at least four nominal 60 Hz intervals while the ghost
+// moves less than a quarter of the expected distance. Catch-up ticks need not be 16.7 ms apart.
+// A jump moves more than three times the expected distance in one frame.
 Result Measure(const Module& m) {
     Result r;
-    unsigned run = 0;
     double runMs = 0;
-    const auto endRun = [&]() { if (run >= 4) { ++r.freezes; r.frozenMs += runMs; } run = 0; runMs = 0; };
+    constexpr double freezeMs = 4.0 * 1000.0 / 60.0;
+    const auto endRun = [&]() {
+        if (runMs >= freezeMs) { ++r.freezes; r.frozenMs += runMs; }
+        runMs = 0;
+    };
     std::vector<const Frame*> inRange;
     for (const Frame& f : m.frames) if (f.ms >= 3000 && f.ms <= 20000) inRange.push_back(&f);
     for (size_t i = 1; i < inRange.size(); ++i) {
@@ -792,7 +796,7 @@ Result Measure(const Module& m) {
         d = std::sqrt(d);
         const double expected = kMeanSpeed * dt / 1000.0;
         ++r.frames;
-        if (d < 0.25 * expected) { ++run; runMs += dt; } else endRun();
+        if (d < 0.25 * expected) runMs += dt; else endRun();
         if (d > 3.0 * expected) ++r.jumps;
         r.maxJump = std::max(r.maxJump, d);
     }
@@ -813,6 +817,15 @@ Result Measure(const Module& m) {
     }
     r.rms = best;
     return r;
+}
+
+void TestMeasuredFreezeDuration() {
+    Module observed;
+    observed.frames = {{3000, {}}, {3001, {}}, {3002, {}}, {3003, {}}, {3004, {}}};
+    CHECK(Measure(observed).freezes == 0);
+    observed.frames = {{3000, {}}, {3017, {}}, {3034, {}}, {3051, {}}, {3068, {}}};
+    const auto result = Measure(observed);
+    CHECK(result.freezes == 1 && result.frozenMs == 68);
 }
 
 void Report(const char* label, const Result& r) {
@@ -955,10 +968,12 @@ int main(int argc, char** argv) {
     RUN(TestTeleportFollowsTheCadence);
     RUN(TestBurstIsNotATeleport);
     RUN(TestTimestampedV2Lane);
+    RUN(TestMeasuredFreezeDuration);
     if (argc == 2 && !std::strcmp(argv[1], "--track-tests")) {   // the buffer alone, no module and no real time
         std::printf("multiplayer motion (buffer only): %u passed, %u failed\n", passed, failed);
         return failed ? 1 : 0;
     }
+    testName = "RunModules";
     RunModules(argv[1], argc == 3 ? argv[2] : nullptr);
     std::printf("multiplayer motion: %u passed, %u failed (synthetic public services; no sockets/game)\n", passed, failed);
     return failed ? 1 : 0;

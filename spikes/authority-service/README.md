@@ -17,14 +17,14 @@ ADR 0004. A discarded application receipt is retried only by the same live peer.
 No native or game provider is present; this was not run in game. The test
 passphrase is synthetic and traffic is loopback only.
 
-Configure using a checked SDK extraction; the build verifies the complete pinned
-inventory before adding SDK sources. For example:
+Configure from the pinned Core checkout; the build generates the development source kit
+and verifies its inventory before adding SDK sources. For example:
 
 ```sh
+git submodule update --init
 cmake -S spikes/authority-service -B /path/to/build \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
-  -DSDK_ROOT=/path/to/sco-sdk-core-source-2.4.0
+  -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19
 cmake --build /path/to/build
 ctest --test-dir /path/to/build --output-on-failure
 ```

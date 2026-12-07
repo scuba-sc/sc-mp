@@ -379,17 +379,13 @@ what `mod.log` says.
 
 ## Build/install and evidence boundary
 
-The pinned SDK is the immutable **2.4.0 release** (release
-[`sdk-v2.4.0`](https://github.com/scuba-sc/sco-core/releases/tag/sdk-v2.4.0)). It **contains G13, G3 and retained widgets**
-(`sc_private_session.h`, `sc_game_spatial.h`, `sco_widgets.h`), as every SDK
-since 2.2.0 has; sdk-v2.0.0 did not. The CI release job does not yet stage
-multiplayer. The external target refuses a missing header and never adds a host
-include root. An isolated local compile uses the checksum-verified published
-`sco-sdk-2.4.0.zip` from that release (SHA-256 in `cmake/ScoSdk.cmake`):
+The plugin uses the Core development SDK from the pinned submodule or a `SCO_CORE_DIR`
+override. It requires G13, G3, retained widgets and the public spawn headers; it does not
+use private host headers. Initialize the submodule from the repo root before building.
 
 ```
 cmake -S plugins/multiplayer -B build-multiplayer -G Ninja \
-  -DSCO_SDK_INCLUDE_DIR=/path/to/extracted/sco-sdk-2.4.0/include \
+  -DSCO_CORE_DIR="$PWD/external/sco-core" \
   -DSCO_WORKFLOW_TESTS=ON
 cmake --build build-multiplayer --target multiplayer-module-test
 ctest --test-dir build-multiplayer -R '^multiplayer-module-workflow$' -V

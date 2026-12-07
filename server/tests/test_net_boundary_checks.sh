@@ -7,17 +7,17 @@
 # behaviour, a file changed anywhere else, and a file gone. The second part compiles
 # server/net_boundary.cpp (syntax only) against altered headers, to prove the static_asserts fire, and
 # compiles net_boundary.h with no sco-core include path at all. CTest runs it as net_boundary_checks.
-# Usage: sh test_net_boundary_checks.sh <repository root> <extracted sco-core source kit> [C++ compiler] [profile] [other reviewed kit]
-#        Without a compiler only the first part runs.
+# Usage: sh test_net_boundary_checks.sh <repo> <kit> <Core checkout> <commit> <compatibility SHA-256> [C++ compiler]
 set -u
 
 root=${1:-}
 core=${2:-}
-cxx=${3:-}
-profile=${4:-stable-2.4.0}
-other=${5:-}
+checkout=${3:-}
+commit=${4:-}
+compatibility=${5:-}
+cxx=${6:-}
 if [ -z "$root" ] || [ -z "$core" ] || [ ! -f "$root/server/tools/check-net-boundary.sh" ] || [ ! -f "$core/include/sco/net/core.h" ]; then
-    echo "usage: sh test_net_boundary_checks.sh <repository root> <extracted sco-core source kit> [C++ compiler]" >&2
+    echo "usage: sh test_net_boundary_checks.sh <repo> <kit> <Core checkout> <commit> <compatibility SHA-256> [C++ compiler]" >&2
     exit 2
 fi
 checker="$root/server/tools/check-net-boundary.sh"
@@ -48,7 +48,7 @@ copy_of_the_files() {   # <name>
 }
 
 run_checker() {   # <sco-core dir>: leaves the output in $out and the exit status in $status
-    out=$(sh "$checker" "$1" "$profile" 2>&1)
+    out=$(sh "$checker" "$1" "$checkout" "$commit" "$compatibility" 2>&1)
     status=$?
 }
 
@@ -123,22 +123,6 @@ dir=$(copy_of_the_files metadata)
 echo ' ' >> "$dir/COMPATIBILITY.json"
 run_checker "$dir"
 check "changed source metadata fails" '[ "$status" -eq 1 ] && says "COMPATIBILITY.json"'
-
-# When the other reviewed kit is available, exercise actual cross-profile mixes
-# in the files that differ between stable 2.4.0 and the older dev-1b source.
-# The UDP source/header hashes are the same in these two profiles.
-if [ -n "$other" ]; then
-    for file in COMPATIBILITY.json src/net/core.cpp; do
-        dir=$(copy_of_the_files "mixed-$(basename "$file")")
-        if [ ! -f "$other/$file" ] || cmp -s "$core/$file" "$other/$file"; then
-            bad "cross-profile fixture differs: $file"
-        else
-            cp "$other/$file" "$dir/$file"
-            run_checker "$dir"
-            check "mixed-profile $file fails" '[ "$status" -eq 1 ] && says "$file"'
-        fi
-    done
-fi
 
 dir=$(copy_of_the_files gone)
 rm "$dir/src/net/scope.cpp"

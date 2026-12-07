@@ -51,7 +51,7 @@ These are the six rules of [CONTRIBUTING.md](../CONTRIBUTING.md), "Guardrails an
 
 ## Build
 
-Windows and Linux. The relay uses the published kit's platform-specific UDP
+Windows and Linux. The relay uses the Core development source kit's platform-specific UDP
 transport. Windows uses console control or an existing named stop event; POSIX
 uses its existing signal handlers. Other platforms leave the relay disabled.
 
@@ -61,18 +61,11 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The root build turns the relay on on Windows/Linux when SDK fetching is enabled (`SC_MP_BUILD_RELAY`;
-`-DSC_MP_BUILD_RELAY=OFF` leaves it out). It then downloads `sco-sdk-core-source-<version>.zip` from the same
-sco-core release as the SDK archive (`SCO_SDK_VERSION` and `SCO_SDK_RELEASE_TAG` in
-[cmake/ScoSdk.cmake](../cmake/ScoSdk.cmake); SDK 2.4.0 stable release, `sdk-v2.4.0`), refuses it
-unless its SHA-256 matches `SCO_CORE_SOURCE_SHA256` in `cmake/ScoCoreSource.cmake`, unpacks it under the build folder
-and adds it with `add_subdirectory` (`EXCLUDE_FROM_ALL`, the Star Citizen game pack off, the kit's own tests off).
-Only the kit's network library is built, plus `src/net/udp_win.cpp` on Windows or `src/net/udp_posix.cpp` on Linux and
-`src/net/scope.cpp`, compiled as they are. For an offline build, put the release assets in a folder and pass
-`-DSCO_SDK_ARCHIVE_DIR=<folder>` (it needs `sco-sdk-<version>.zip` and `sco-sdk-core-source-<version>.zip`); the hash
-is still checked. To move to a newer release, change `SCO_SDK_VERSION`, `SCO_SDK_RELEASE_TAG`,
-`SCO_SDK_SHA256` and `SCO_CORE_SOURCE_SHA256` together (from the release `SHA256SUMS`), then read
-[The sco-core boundary](#the-sco-core-boundary).
+The relay builds by default on Windows and Linux; use `-DSC_MP_BUILD_RELAY=OFF` to omit it.
+Configure packages `core-source` from the same checked-out Core commit as the plugin SDK
+and builds only its network library and the platform UDP and scope sources. The game pack
+and Core's own tests remain off. No release assets are downloaded. Use the pinned submodule
+or the shared `SCO_CORE_DIR` override described in [Build](../README.md#build).
 
 The program is `build/server/sco-relay` on a single-config POSIX build, or
 `build/server/Release/sco-relay.exe` with the Visual Studio generator.
@@ -190,7 +183,7 @@ keep stable. So the server touches the library in one place only.
   Its header, `server/net_boundary.h`, gives the rest of the server small types of its own and includes nothing from
   sco-core. The relay's own messages come from `plugins/multiplayer/relay_wire.h`, which includes nothing either.
 - `server/tools/check-no-game-code.sh` (the test `relay_no_game_code`) reads the production set only,
-  `server/*.cpp`, `server/*.h`, the shared `plugins/multiplayer/relay_wire.h`, and the SDK fetch/verification CMake modules. It fails when any file but the boundary file
+  `server/*.cpp`, `server/*.h`, the shared `plugins/multiplayer/relay_wire.h`, and the SDK packaging and verification CMake modules. It fails when any file but the boundary file
   includes one of the library's headers (the `sco/net/` ones or `sc_net.h`) or writes `sco::net::`, even in a
   comment; when an `#include` is not a same-directory server header, the shared wire header at its fixed relative
   path, or a standard or POSIX header (plus `windows.h` in `main.cpp` under `_WIN32` and `sal.h` in `log.h` under
@@ -232,15 +225,11 @@ keep stable. So the server touches the library in one place only.
   `-Wl,...` list counts like any other, and it fails on an `@response` file, which would hide the words from it. It
   also refuses linker scripts, linker plugins and input remapping, library search paths, raw `.obj` files, duplicate or
   substituted archives, unknown forwarded linker options and positional inputs.
-- `server/tools/check-net-boundary.sh <extracted kit>` needs no compiler. It checks the declarations the boundary
-  uses, the constants, the lines of behaviour no compiler can see (what `Core` relays and to whom, who checks the seat
-  limit, the private ranges, which interface a socket binds), and the blob id of each kit file the server compiles
-  or includes (16 network files, line endings ignored, including both platforms' UDP implementations and
-  `tests/net_mem.h`, which only `test_server` includes), plus the kit's exact compatibility metadata.
-  The `static_assert`s in `server/net_boundary.cpp` say the same at build time. The default stable 2.4.0 profile and
-  the separately reviewed `dev-1b` profile each require a whole reviewed set, not a mixture. See the
-  [network boundary review](../docs/handoff/2026-10-31-network-boundary-review.md) for the provisional inputs
-  and their limitations.
+- `net_boundary_checks` checks declarations, constants and behavior the compiler cannot see:
+  who gets relayed messages, who checks seats, private ranges and bind behavior. It also
+  checks the kit's network files against the selected Git commit and verifies the generated
+  compatibility metadata. The `static_assert`s in `server/net_boundary.cpp` check the C++
+  boundary at build time.
 - `server/tests/test_net_boundary_checks.sh` (the test `net_boundary_checks`) proves that those checks fire, on altered
   copies of the kit's files, and that a changed session limit or `Core::Host` does not compile.
 - The session limit is one definition, `SCO_RELAY_EXPECTED_SESSION_LIMIT`, which is 16: it counts the server, so the
@@ -249,11 +238,9 @@ keep stable. So the server touches the library in one place only.
 When `check-net-boundary.sh` or the build fails after a kit change, do this in order:
 
 1. Read the message. It names what moved: a declaration, a constant, a line of behaviour or a file.
-2. Read the change in sco-core between the two releases, for the file it names.
-3. Change `server/net_boundary.cpp` if the server needs it. Nothing else in `server/` should need to change.
-4. Change the matching line or blob id in `server/tools/check-net-boundary.sh` in the same commit that moves
-   `SCO_SDK_VERSION`, `SCO_SDK_RELEASE_TAG` and the two hashes.
-5. Run `ctest`. Only when it passes, move on.
+2. Read the change in Core between the old and new gitlinks for the file it names.
+3. Change `server/net_boundary.cpp` if the server needs it.
+4. Update the affected behavioral checks in the same change, and run CTest.
 
 ## What is not here
 

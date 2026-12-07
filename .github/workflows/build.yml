@@ -4,8 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, 'agent/**']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      core_main:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,136 +18,57 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Stable SDK 2.4.0 is tested on Linux and Windows. Separate jobs exercise the
-# exact coordinated development pair; all runs are synthetic tests, not game acceptance.
-env:
-  CORE_DEVELOPMENT_SHA: 1b6782bc5c8b7d189cdff4c83e81957f09af35d7
-  DEVELOPMENT_SDK_SHA256: bb52b8bf1cab5aea09939e68a387705149411ce6c8af48e3f3f2576fc8a83c31
-  DEVELOPMENT_SOURCE_SHA256: 5239c2820049eaae43185272771085eb443871430b2ef0cff17b07fc72fba166
-
 jobs:
   build:
-    name: ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
-            config: Release
-            label: Linux / stable SDK 2.4.0
-            development: false
+            label: Linux
           - os: windows-2022
-            config: Release
-            label: Windows / stable SDK 2.4.0
-            development: false
-          - os: windows-2022
-            config: Release
-            label: Windows / coordinated core
-            development: true
-          - os: ubuntu-24.04
-            config: Release
-            label: Linux / coordinated core
-            development: true
+            label: Windows / MSVC
+    name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          submodules: true
           persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
 
-      - name: Check out coordinated core source
-        if: matrix.development
+      - name: Check out Core main canary input
+        if: inputs.core_main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: scuba-sc/sco-core
-          ref: ${{ env.CORE_DEVELOPMENT_SHA }}
-          path: .ci-core-input
+          ref: main
+          path: .core-main
           persist-credentials: false
         env:
-          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_COUNT: '1'
           GIT_CONFIG_KEY_0: core.autocrlf
-          GIT_CONFIG_VALUE_0: "false"
-          GIT_CONFIG_KEY_1: core.eol
-          GIT_CONFIG_VALUE_1: lf
+          GIT_CONFIG_VALUE_0: 'false'
 
-      - name: Build and verify coordinated development archives on Linux
-        if: matrix.development && runner.os == 'Linux'
+      - name: Select the canary checkout
+        if: inputs.core_main
         shell: bash
-        run: |
-          set -eu
-          core="$RUNNER_TEMP/sc-mp-core-source"
-          archives="$RUNNER_TEMP/sc-mp-development-sdk"
-          test ! -e "$core"
-          test ! -e "$archives"
-          mv "$GITHUB_WORKSPACE/.ci-core-input" "$core"
-          test "$(git -C "$core" rev-parse HEAD)" = "$CORE_DEVELOPMENT_SHA"
-          test -z "$(git -C "$core" status --porcelain=v1 --untracked-files=all)"
-          mkdir "$archives"
-          export PYTHONDONTWRITEBYTECODE=1
-          python3 "$core/sdk/package.py" --profile legacy --out "$archives"
-          python3 "$core/sdk/package.py" --profile core-source --out "$archives"
-          test -z "$(git -C "$core" status --porcelain=v1 --untracked-files=all)"
-          python3 tools/verify_dev_sdk.py --archive-dir "$archives" --version 2.4.0 \
-            --source-commit "$CORE_DEVELOPMENT_SHA" --sdk-sha256 "$DEVELOPMENT_SDK_SHA256" \
-            --core-source-sha256 "$DEVELOPMENT_SOURCE_SHA256"
+        run: echo 'SCO_CORE_DIR=.core-main' >> "$GITHUB_ENV"
 
-      - name: Build and verify coordinated development archives on Windows
-        if: matrix.development && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $core = Join-Path $env:RUNNER_TEMP 'sc-mp-core-source'
-          $archives = Join-Path $env:RUNNER_TEMP 'sc-mp-development-sdk'
-          if ((Test-Path -LiteralPath $core) -or (Test-Path -LiteralPath $archives)) { throw 'Development input path already exists' }
-          Move-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE '.ci-core-input') -Destination $core
-          $env:PYTHONDONTWRITEBYTECODE = '1'
-          python tools/test_package_dev_sdk.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/package_dev_sdk.py --core $core --out $archives --source-commit $env:CORE_DEVELOPMENT_SHA `
-            --sdk-sha256 $env:DEVELOPMENT_SDK_SHA256 --core-source-sha256 $env:DEVELOPMENT_SOURCE_SHA256
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure and build Core development kits
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
-      - name: Configure Linux with coordinated development archives
-        if: matrix.development && runner.os == 'Linux'
-        shell: bash
-        run: |
-          cmake -S . -B build -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=${{ matrix.config }} \
-            -DSCO_SDK_ARCHIVE_DIR="$RUNNER_TEMP/sc-mp-development-sdk" \
-            -DSCO_SDK_SHA256="$DEVELOPMENT_SDK_SHA256" -DSCO_CORE_SOURCE_SHA256="$DEVELOPMENT_SOURCE_SHA256" \
-            -DSC_MP_NET_BOUNDARY_PROFILE=dev-1b
-
-      - name: Configure Windows with coordinated development archives
-        if: matrix.development && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $archives = Join-Path $env:RUNNER_TEMP 'sc-mp-development-sdk'
-          cmake -S . -B build "-DCMAKE_BUILD_TYPE=${{ matrix.config }}" "-DSCO_SDK_ARCHIVE_DIR=$archives" `
-            "-DSCO_SDK_SHA256=$env:DEVELOPMENT_SDK_SHA256" "-DSCO_CORE_SOURCE_SHA256=$env:DEVELOPMENT_SOURCE_SHA256" `
-            "-DSC_MP_NET_BOUNDARY_PROFILE=dev-1b"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Configure Linux with stable SDK 2.4.0
-        if: ${{ !matrix.development && runner.os == 'Linux' }}
-        run: >-
-          cmake -S . -B build -G 'Unix Makefiles' "-DCMAKE_BUILD_TYPE=${{ matrix.config }}"
-          "-DSC_MP_NET_BOUNDARY_PROFILE=stable-2.4.0"
-          "-DSCO_SDK_VERSION=2.4.0" "-DSCO_SDK_RELEASE_TAG=sdk-v2.4.0"
-          "-DSCO_SDK_SHA256=0df4995624e9b094d24e9c5534b1ea7357f517c83a0a8c8ed6ad7d4d475afcbc"
-          "-DSCO_CORE_SOURCE_SHA256=df756719da0de54ead18973258d3bc35640e26d44088b3b6ffcf8672ebb1ee51"
-
-      - name: Configure Windows with stable SDK 2.4.0
-        if: ${{ !matrix.development && runner.os == 'Windows' }}
-        run: >-
-          cmake -S . -B build "-DCMAKE_BUILD_TYPE=${{ matrix.config }}" "-DSC_MP_NET_BOUNDARY_PROFILE=stable-2.4.0"
-          "-DSCO_SDK_VERSION=2.4.0" "-DSCO_SDK_RELEASE_TAG=sdk-v2.4.0"
-          "-DSCO_SDK_SHA256=0df4995624e9b094d24e9c5534b1ea7357f517c83a0a8c8ed6ad7d4d475afcbc"
-          "-DSCO_CORE_SOURCE_SHA256=df756719da0de54ead18973258d3bc35640e26d44088b3b6ffcf8672ebb1ee51"
-
-      # Probe the MSVC source/linker behavior before the relay build gate can reject a changed MSBuild environment.
       - name: Check MSVC linker directives and empty LIB path behavior
         if: runner.os == 'Windows'
-        run: ctest --test-dir build -C ${{ matrix.config }} -R '^relay_msvc_pragma_link$' --output-on-failure --verbose
+        run: ctest --test-dir build -C Release -R '^relay_msvc_pragma_link$' --output-on-failure --verbose
 
-      - name: Build
-        run: cmake --build build --config ${{ matrix.config }}
+      - name: Build plugin and relay
+        run: cmake --build build --config Release --parallel 4
 
-      - name: Run synthetic tests
-        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+      - name: Run plugin and relay tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error

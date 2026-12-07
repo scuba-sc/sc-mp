@@ -5,11 +5,14 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(SCO_GAME_SC OFF CACHE BOOL "" FORCE)
 set(SCO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-if(NOT SDK_ROOT OR NOT EXISTS "${SDK_ROOT}/SHA256SUMS")
-  message(FATAL_ERROR "SDK_ROOT must point to the checked core-source kit")
+if(DEFINED SDK_ROOT)
+  # Explicit, archived experiment input (used only by qualify.py for historical reproduction).
+  include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/VerifyExtractedKit.cmake")
+  sc_mp_verify_extracted_kit("${SDK_ROOT}" "${SDK_INVENTORY_SHA256}" "historical host-context kit")
+else()
+  include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/ScoSdk.cmake")
+  sc_mp_build_core_kit(core-source SDK)
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/VerifyExtractedKit.cmake")
-sc_mp_verify_extracted_kit("${SDK_ROOT}" "0731afbc8632996990179950e60e03c2e9f1d263bf9f6d96f483875a7de73d78" "host-context core kit")
 add_subdirectory("${SDK_ROOT}" sdk EXCLUDE_FROM_ALL)
 # Test-only observation of the real core retirement wait. It changes no
 # admission, provenance, or retirement behavior and supplies no callback.
