@@ -47,11 +47,8 @@ static void LegacyTest(const Config& cfg)
     }
     ok("hello ack", acked);
 
-    // Chat round trip. Not "/count": that command only exists in freeroam, so a selftest
-    // pointed at any other mode (patrol, station) would fail for a reason unrelated to the
-    // bridge. Every shipped mode answers an unknown command with something on the chat
-    // channel -- station.lua did not until it was given a fallback, which is what this check
-    // found (1 FAILURE, "chat round trip"), rather than being relaxed to pass.
+    // Use a command that does not depend on one particular rules mode.
+    // The rules host should return a chat reply even for an unknown command.
     bool chatted = false;
     for (int a = 0; a < 4 && !chatted; ++a)
     {
