@@ -1,0 +1,241 @@
+{
+  "schema": 1,
+  "head": "f8f8eeaf40974cca95e1a755ccbaf78d4a9c1f19",
+  "inputs_sha256": {
+    "relay": "c35524519b9b8ae9aad27566c556f3ed1873cad5c0a5756bad82981e8caf9f07",
+    "core_peer": "fe65ab87c1dfe08d3f690bcef0f5d22cda8b52972d42877cbdac2c6190fffb25",
+    "link": "1226cb11ddea63cab47cee467b170087429107ae578d72a0321b5da2e54de95c",
+    "probe": "f9acdbd95ab40a432827813e91a7d4a46b9f1bafb7aa6cf05e8cabf6ee0718b3"
+  },
+  "cases": {
+    "nonstock_relay_timeout": {
+      "observed": "operator relay refused before bind",
+      "message": "sco-relay: --loopback requires the stock peer_timeout_ms of 30000"
+    },
+    "without_explicit_join": {
+      "observed": "no authorization or Core join; no player status emitted"
+    },
+    "helper_termination": {
+      "observed": "stopped after SIGTERM; exit 0; no failure message"
+    },
+    "fresh_after_stop": {
+      "observed": "distinct authenticated Core peer after fresh explicit Join"
+    },
+    "gateway": {
+      "exit": 0,
+      "failures": [
+        {
+          "reason": "invite_revoked",
+          "message": "The host ended access for this invite. Contact the host for a new one."
+        }
+      ]
+    },
+    "malformed": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "invite_invalid",
+          "message": "This invite is invalid or has expired. Ask the host for a new one.",
+          "retrying": false
+        }
+      ]
+    },
+    "unknown": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "invite_invalid",
+          "message": "This invite is invalid or has expired. Ask the host for a new one.",
+          "retrying": false
+        }
+      ]
+    },
+    "expired-invite": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "invite_expired",
+          "message": "This invite is invalid or has expired. Ask the host for a new one.",
+          "retrying": false
+        }
+      ]
+    },
+    "expired-verifier": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "invite_expired",
+          "message": "This invite is invalid or has expired. Ask the host for a new one.",
+          "retrying": false
+        }
+      ]
+    },
+    "wrong-pin": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "server_key_mismatch",
+          "message": "This server's identity does not match your invite. Check with the host and get a fresh invite.",
+          "retrying": false
+        }
+      ]
+    },
+    "silent-gateway": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "server_unreachable",
+          "message": "Couldn't reach the community server. Check your connection or ask the host whether it's available.",
+          "retrying": false
+        }
+      ]
+    },
+    "occupied": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "local_port_in_use",
+          "message": "Multiplayer couldn't open its local port. Close the other helper, then try Join again.",
+          "retrying": false
+        }
+      ]
+    },
+    "non-loopback relay": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "configuration",
+          "message": "Multiplayer configuration is invalid or unavailable.",
+          "retrying": false
+        }
+      ]
+    },
+    "silent relay gateway": {
+      "exit": 0,
+      "failures": [
+        {
+          "reason": "relay_down",
+          "message": "The community server answered, but its game relay isn't responding. Ask the host to restart or check it."
+        }
+      ]
+    },
+    "silent relay player": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "relay_down",
+          "message": "The community server answered, but its game relay isn't responding. Ask the host to restart or check it.",
+          "retrying": false
+        }
+      ]
+    },
+    "player alice": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "network_lost",
+          "message": "Connection lost. Trying to reconnect…",
+          "retrying": true
+        },
+        {
+          "reason": "network_lost",
+          "message": "Couldn't reconnect. Join again to re-enter the session.",
+          "retrying": false
+        }
+      ]
+    },
+    "duplicate without resume proof": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "handoff_refused",
+          "message": "Multiplayer couldn't start safely. Offline play is still available if its sandbox is ready.",
+          "retrying": false
+        }
+      ]
+    },
+    "player bob": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "invite_revoked",
+          "message": "The host ended access for this invite. Contact the host for a new one.",
+          "retrying": false
+        }
+      ]
+    },
+    "full": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "server_full",
+          "message": "This session is full. Try again after someone leaves.",
+          "retrying": false
+        }
+      ]
+    },
+    "revoked Bob": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "invite_invalid",
+          "message": "This invite is invalid or has expired. Ask the host for a new one.",
+          "retrying": false
+        }
+      ]
+    },
+    "tampered audit": {
+      "exit": 3,
+      "failures": [
+        {
+          "reason": "audit_unhealthy",
+          "message": "The community server's audit is unavailable. Contact the host.",
+          "retrying": false
+        }
+      ]
+    },
+    "missing config": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "configuration",
+          "message": "Multiplayer configuration is invalid or unavailable.",
+          "retrying": false
+        }
+      ]
+    },
+    "malformed config": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "configuration",
+          "message": "Multiplayer configuration is invalid or unavailable.",
+          "retrying": false
+        }
+      ]
+    },
+    "unsafe handoff sink": {
+      "exit": 1,
+      "failures": [
+        {
+          "reason": "handoff_refused",
+          "message": "Multiplayer couldn't start safely. Offline play is still available if its sandbox is ready.",
+          "retrying": false
+        }
+      ]
+    },
+    "wrong_local_source": {
+      "observed": "wrong source Core did not join or reach forwarder; no player status emitted"
+    },
+    "incompatible_control": {
+      "observed": "pinned probe received version_mismatch for tunnel wire, Core wire, application generation and player role",
+      "player_message": "Your multiplayer version doesn't match the server. Update to the same version as the host.",
+      "message_source": "production failure-code mapping; ordinary player was not used to send the wrong coordinates"
+    },
+    "production_launcher_sandbox": {
+      "status": "not_assessed",
+      "reason": "isolated Linux transport only; no game or launcher was run"
+    }
+  },
+  "hosted_run": "https://github.com/scuba-sc/sc-mp/actions/runs/47791318584/job/146535529788"
+}

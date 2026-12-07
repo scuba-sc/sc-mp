@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      route_b_full:
+        description: Run the full paired Route B Linux lab instead of the ordinary build
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       core_main:
@@ -15,11 +20,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.route_b_full && github.sha || 'regular' }}
   cancel-in-progress: true
 
 jobs:
   build:
+    if: ${{ !inputs.route_b_full }}
     strategy:
       fail-fast: false
       matrix:
@@ -72,3 +78,9 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+  route-b-lab:
+    if: github.event_name == 'pull_request' || inputs.route_b_full
+    uses: ./.github/workflows/route-b-compare.yml
+    with:
+      full: ${{ inputs.route_b_full || false }}

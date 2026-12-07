@@ -51,6 +51,23 @@ The Route B bounded status writer (`wire/src/status.rs` within the transport
 workspace) and its tests are original GPL-3.0-only code; no new external
 dependency is added.
 
+## Isolated relay qualification
+
+`qualification/platform3/community-internet/transport/lab_player.cpp`,
+`qualification/platform3/community-internet/transport/baseline.py`, and
+`.github/workflows/route-b-baseline.yml` are original GPL-3.0-only qualification
+code for sc-mp. The player uses the existing sc-mp wire encoders and the pinned
+Core development kit. The harness uses Linux namespace, netem and optional
+WireGuard interfaces and the RFC 3550 jitter estimator. It uses synthetic
+payloads and no game material.
+
+The paired lab adds original GPL-3.0-only code in
+`qualification/platform3/community-internet/transport/{compare,compare_summary,route_failures}.py`
+and `.github/workflows/route-b-compare.yml`. This code uses the existing Route B
+fixture, pinned product binaries and Linux namespace controls. Results and the
+redacted measurement/failure summaries are recorded in `docs/lab/`. No
+additional third-party implementation or game material is distributed.
+
 ## Outside contributions
 
 Code from anyone other than the maintainer is recorded here when it lands, under the terms in
