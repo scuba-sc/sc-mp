@@ -3,7 +3,7 @@
 // until it gets SIGTERM or SIGINT, then tells the players the session is over, prints a last
 // stats line and exits 0. Everything it does besides wiring is in the other files of server/.
 //
-//     sco-relay <config-file>
+//     sco-relay [--loopback] <config-file>
 //     sco-relay --check-config <config-file>
 //
 // Normal mode exits 0 after a clean stop, 1 when it cannot start, and 2 when invoked incorrectly.
@@ -65,12 +65,13 @@ uint64_t NowMs() {
 
 void PrintUsage(std::FILE* out) {
     std::fprintf(out,
-                 "usage: sco-relay <config-file>\n"
+                 "usage: sco-relay [--loopback] <config-file>\n"
                  "       sco-relay --check-config <config-file>\n"
                  "\n"
                  "Hosts one sco.net session on one UDP port. Copy server/sco-relay.example.conf, set the\n"
                  "passphrase and max_players in it, and give the copy as the argument. Stop the server\n"
                  "with Ctrl+C (SIGTERM on POSIX): it tells the players and exits 0.\n"
+                 "--loopback binds only to 127.0.0.1, for a same-host gateway or fixture.\n"
                  "--check-config reads and validates a config, prints a short summary, and exits without\n"
                  "opening a socket or starting the relay. Its errors do not echo paths or config values.\n"
                  "A config literally named --check-config can be passed as ./--check-config.\n"
@@ -95,11 +96,11 @@ void PrintConfigCheckSummary(const sco::relay::Settings& settings) {
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
     using Argument = std::wstring_view;
-    constexpr auto shortHelp = L"-h", help = L"--help", checkConfig = L"--check-config";
+    constexpr auto shortHelp = L"-h", help = L"--help", checkConfig = L"--check-config", loopback = L"--loopback";
 #else
 int main(int argc, char** argv) {
     using Argument = std::string_view;
-    constexpr auto shortHelp = "-h", help = "--help", checkConfig = "--check-config";
+    constexpr auto shortHelp = "-h", help = "--help", checkConfig = "--check-config", loopback = "--loopback";
 #endif
     if (argc == 2 && (Argument(argv[1]) == shortHelp || Argument(argv[1]) == help)) {
         PrintUsage(stdout);
@@ -122,9 +123,11 @@ int main(int argc, char** argv) {
         PrintConfigCheckSummary(settings);
         return 0;
     }
-    if (argc != 2
+    const bool loopbackOnly = argc > 1 && Argument(argv[1]) == loopback;
+    const int configArg = loopbackOnly ? 2 : 1;
+    if (argc != configArg + 1
 #ifdef _WIN32
-        && !(argc == 4 && Argument(argv[2]) == L"--stop-event")
+        && !(argc == configArg + 3 && Argument(argv[configArg + 1]) == L"--stop-event")
 #endif
     ) {
         PrintUsage(stderr);
@@ -133,7 +136,7 @@ int main(int argc, char** argv) {
 
     sco::relay::Settings settings;
     std::string why;
-    const std::filesystem::path configPath(argv[1]);
+    const std::filesystem::path configPath(argv[configArg]);
     if (!sco::relay::LoadConfig(configPath, &settings, &why)) {
         std::fprintf(stderr, "sco-relay: %s\n", why.c_str());
         return 1;
@@ -143,7 +146,7 @@ int main(int argc, char** argv) {
             reinterpret_cast<const char*>(configPath.u8string().c_str()));
 
     // Bind first, so a port that is taken is reported before anything else is set up.
-    std::unique_ptr<sco::relay::UdpSocket> socket = sco::relay::UdpSocket::Open(settings.port, false, &why);
+    std::unique_ptr<sco::relay::UdpSocket> socket = sco::relay::UdpSocket::Open(settings.port, loopbackOnly, &why);
     if (!socket) {
         log.Log(LogLevel::Error,
                 "cannot listen on UDP port %u: %s. Another program may be using the port. Change 'port' in the "
@@ -152,10 +155,14 @@ int main(int argc, char** argv) {
         return 1;
     }
     log.Log(LogLevel::Info, "listening on UDP port %u", socket->Port());
-    log.Log(LogLevel::Info,
-            "players may connect from: %s. Anything from another address is dropped; add ranges to "
-            "allowed_addresses to let more players in.",
-            sco::relay::DescribeAddressRule(settings.allowedAddresses).c_str());
+    if (loopbackOnly) {
+        log.Log(LogLevel::Info, "only same-host IPv4 loopback players can reach this listener");
+    } else {
+        log.Log(LogLevel::Info,
+                "players may connect from: %s. Anything from another address is dropped; add ranges to "
+                "allowed_addresses to let more players in.",
+                sco::relay::DescribeAddressRule(settings.allowedAddresses).c_str());
+    }
     log.Log(LogLevel::Info,
             "traffic is signed with the passphrase but not encrypted: players who need privacy should connect "
             "through a VPN");
@@ -163,8 +170,9 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     // A named local event lets an operator/service wrapper stop the process
     // without console injection. Existing events are opened, never replaced.
-    g_stopEvent = argc == 4 ? OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, argv[3]) :
-                             CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_stopEvent = argc == configArg + 3 ?
+        OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, argv[configArg + 2]) :
+        CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) { log.Log(LogLevel::Error, "cannot open stop event"); return 1; }
 #endif
     sco::relay::RelaySession session(*socket, settings, log);

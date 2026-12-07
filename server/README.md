@@ -37,8 +37,8 @@ These are the six rules of [CONTRIBUTING.md](../CONTRIBUTING.md), "Guardrails an
    before `Core` sees it (`server/net_boundary.cpp`). The default `Scope` is the LAN rule: loopback and the private
    ranges. The operator can add ranges with `allowed_addresses` (each `/8` or narrower), and nothing switches the
    rule off. A datagram from outside it is dropped and counted, and nothing is sent to an address outside it. The
-   socket binds every IPv4 interface, which is why the rule matters: a host built without `ScopedTransport` would
-   accept datagrams from, and send to, any address.
+   socket binds every IPv4 interface by default, or just `127.0.0.1` in `--loopback` mode. A host built without
+   `ScopedTransport` on a wildcard listener would accept and send datagrams on any reachable address.
 3. **No unauthenticated remote commands between peers.** Traffic is authenticated with the passphrase but not
    encrypted. Players who need privacy connect through a VPN. The server reads no command from a player.
 4. **Public SDK surface only.** The server builds from the development `core-source` kit
@@ -91,6 +91,10 @@ On POSIX, copy the example config, set a private passphrase (12 to 128 bytes) an
 cp server/sco-relay.example.conf my.conf
 build/server/sco-relay my.conf
 ```
+
+With the [draft same-host gateway](../docs/internet-route-b.md), use
+`sco-relay --loopback my.conf` to keep this listener off the LAN and internet.
+The switch does not change the relay protocol, roster, or `ScopedTransport`.
 
 To validate an operator-supplied config without starting the relay, run:
 

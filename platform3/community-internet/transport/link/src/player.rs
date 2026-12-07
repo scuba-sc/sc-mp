@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use std::{
+    io::{self, Write}, net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
+    path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use route_b_wire::{Failure, MIN_QUIC_DATAGRAM, Metrics, Reply, Request, emit, forward, read_control, write_control};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::{net::UdpSocket, time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at}};
+
+use crate::{PlayerArgs, failure, local_udp, read_bounded, state, tls};
+
+const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+const RESUME_WINDOW: Duration = Duration::from_secs(15);
+const CLOSE_LEAVE: u32 = 0;
+const CLOSE_ABORT: u32 = 1;
+const PEER_LABEL: u64 = 0;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InviteFile {
+    gateway: String,
+    server_name: String,
+    spki_sha256: String,
+    token: String,
+    expires_unix: u64,
+}
+
+struct Invite {
+    gateway: String,
+    server_name: String,
+    pin: [u8; 32],
+    token: [u8; 32],
+    expires_unix: u64,
+}
+
+fn unix_seconds() -> Result<u64, Failure> {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).map_err(|_| Failure::Configuration)
+}
+
+impl Invite {
+    fn load(path: &Path) -> Result<Self, Failure> {
+        let data = read_bounded(path, 4_096).map_err(|_| Failure::InviteInvalid)?;
+        let file = serde_json::from_slice(&data).map_err(|_| Failure::InviteInvalid)?;
+        Self::validate(file, unix_seconds()?)
+    }
+
+    fn validate(file: InviteFile, now: u64) -> Result<Self, Failure> {
+        let (host, port) = file.gateway.rsplit_once(':').ok_or(Failure::InviteInvalid)?;
+        let authority = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+        if authority.is_empty() || authority.len() > 253 || !port.parse::<u16>().is_ok_and(|p| p != 0)
+            || rustls::pki_types::ServerName::try_from(authority).is_err()
+            || rustls::pki_types::ServerName::try_from(file.server_name.as_str()).is_err()
+        {
+            return Err(Failure::InviteInvalid);
+        }
+        fn field(text: &str) -> Result<[u8; 32], Failure> {
+            let mut out = [0; 32];
+            if !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || hex::decode_to_slice(text, &mut out).is_err()
+            {
+                return Err(Failure::InviteInvalid);
+            }
+            Ok(out)
+        }
+        let pin = field(&file.spki_sha256)?;
+        let token = field(&file.token)?;
+        if now >= file.expires_unix {
+            return Err(Failure::InviteExpired);
+        }
+        Ok(Self { gateway: file.gateway, server_name: file.server_name, pin, token, expires_unix: file.expires_unix })
+    }
+
+    fn check_expiry(&self) -> Result<(), Failure> {
+        if unix_seconds()? >= self.expires_unix { Err(Failure::InviteExpired) } else { Ok(()) }
+    }
+}
+
+#[derive(Serialize)]
+struct Handoff<'a> {
+    v: u8,
+    local_port: u16,
+    relay_passphrase: &'a str,
+}
+
+#[cfg(unix)]
+fn private_output_is_pipe() -> bool {
+    use std::{mem::MaybeUninit, os::fd::AsRawFd};
+    let mut status = MaybeUninit::<libc::stat>::uninit();
+    // stdout is borrowed; fstat fills the stat only on success.
+    unsafe {
+        libc::fstat(io::stdout().as_raw_fd(), status.as_mut_ptr()) == 0
+            && status.assume_init().st_mode & libc::S_IFMT == libc::S_IFIFO
+    }
+}
+
+#[cfg(windows)]
+fn private_output_is_pipe() -> bool {
+    use windows_sys::Win32::{Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType}, System::Console::{GetStdHandle, STD_OUTPUT_HANDLE}};
+    // This only checks the handle type; launcher-owned inheritance and identity readback are a separate gate.
+    unsafe { GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_PIPE }
+}
+
+fn send_handoff(port: u16, passphrase: &str) -> Result<(), Failure> {
+    let mut pipe = io::stdout().lock();
+    serde_json::to_writer(&mut pipe, &Handoff { v: 1, local_port: port, relay_passphrase: passphrase })
+        .map_err(|_| Failure::HandoffRefused)?;
+    pipe.write_all(b"\n").and_then(|()| pipe.flush()).map_err(|_| Failure::HandoffRefused)
+}
+
+struct Remote<'a> {
+    endpoint: quinn::Endpoint,
+    address: SocketAddr,
+    invite: &'a Invite,
+    failed_identity: Arc<AtomicBool>,
+}
+
+struct Active {
+    conn: quinn::Connection,
+    terminal: quinn::RecvStream,
+    ticket: [u8; 32],
+    relay_passphrase: String,
+}
+
+enum AttemptError {
+    Link,
+    Refused(Failure),
+}
+
+impl Remote<'_> {
+    async fn connect(&self, ticket: Option<[u8; 32]>, deadline: Instant) -> Result<Active, AttemptError> {
+        use AttemptError::{Link, Refused};
+        self.invite.check_expiry().map_err(Refused)?;
+        self.failed_identity.store(false, Ordering::Release);
+        let deadline = deadline.min(Instant::now() + JOIN_TIMEOUT);
+        let connecting = self.endpoint.connect(self.address, &self.invite.server_name).map_err(|_| Link)?;
+        let conn = match timeout_at(deadline, connecting).await {
+            Ok(Ok(conn)) => conn,
+            _ if self.failed_identity.load(Ordering::Acquire) => return Err(Refused(Failure::ServerKeyMismatch)),
+            _ => return Err(Link),
+        };
+        if !conn.max_datagram_size().is_some_and(|size| size >= MIN_QUIC_DATAGRAM) {
+            conn.close(CLOSE_ABORT.into(), b"");
+            return Err(Refused(Failure::VersionMismatch));
+        }
+        let outcome = timeout_at(deadline, async {
+            let (mut send, mut terminal) = conn.open_bi().await.map_err(|_| Link)?;
+            let request = Request::player(self.invite.token, ticket);
+            write_control(&mut send, &request).await.map_err(control_error)?;
+            send.finish().map_err(|_| Link)?;
+            match read_control(&mut terminal).await.map_err(control_error)? {
+                Reply::Ready { resume, relay_passphrase } => {
+                    if !(12..=128).contains(&relay_passphrase.len()) || relay_passphrase.contains('\0') {
+                        return Err(Refused(Failure::HandoffRefused));
+                    }
+                    Ok((terminal, resume, relay_passphrase))
+                }
+                Reply::Refused { reason } => Err(Refused(reason)),
+            }
+        }).await;
+        match outcome {
+            Ok(Ok((terminal, ticket, relay_passphrase))) => Ok(Active { conn, terminal, ticket, relay_passphrase }),
+            result => {
+                conn.close(CLOSE_ABORT.into(), b"");
+                Err(match result { Ok(Err(err)) => err, _ => Link })
+            }
+        }
+    }
+}
+
+fn control_error(reason: Failure) -> AttemptError {
+    if reason == Failure::NetworkLost { AttemptError::Link } else { AttemptError::Refused(reason) }
+}
+
+async fn terminal_reason(read: &mut quinn::RecvStream) -> Failure {
+    match read_control(read).await {
+        Ok(Reply::Refused { reason }) => reason,
+        Ok(Reply::Ready { .. }) => Failure::HandoffRefused,
+        Err(reason) => reason,
+    }
+}
+
+async fn report(metrics: &Metrics, invite: &Invite) -> Result<(), Failure> {
+    let mut tick = interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        metrics.emit(PEER_LABEL);
+        invite.check_expiry()?;
+    }
+}
+
+async fn stop_requested() -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! { result = tokio::signal::ctrl_c() => result, _ = term.recv() => Ok(()) }
+    }
+    #[cfg(windows)]
+    { tokio::signal::ctrl_c().await }
+}
+
+fn local_port_error(err: &io::Error) -> Failure {
+    if err.kind() == io::ErrorKind::AddrInUse || (cfg!(windows) && err.raw_os_error() == Some(10_013)) {
+        Failure::LocalPortInUse
+    } else {
+        Failure::HandoffRefused
+    }
+}
+
+fn clear_waiting(udp: &UdpSocket, metrics: &Metrics) -> Result<(), Failure> {
+    // Loopback datagrams can be queued by the kernel during an outage. Discard them, not replay
+    // them on the new connection. Bound even this drain if a local sender never yields.
+    let mut buf = [0u8; 1_401];
+    for skipped in 0..4_096 {
+        match udp.try_recv(&mut buf) {
+            Ok(_) => {},
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                metrics.record_resume_discards(skipped);
+                return Ok(());
+            }
+            // Winsock reports datagram truncation as an error after consuming it.
+            Err(err) if cfg!(windows) && err.raw_os_error() == Some(10_040) => {},
+            Err(_) => {
+                metrics.record_resume_discards(skipped);
+                return Err(Failure::HandoffRefused);
+            }
+        }
+    }
+    metrics.record_resume_discards(4_096);
+    Err(Failure::HandoffRefused)
+}
+
+async fn reopen(remote: &Remote<'_>, ticket: [u8; 32], end: Instant) -> Result<Active, Failure> {
+    let mut base = 250;
+    loop {
+        let mut random = [0u8; 2];
+        getrandom::getrandom(&mut random).map_err(|_| Failure::Configuration)?;
+        let jitter = u64::from(u16::from_le_bytes(random)) % (base / 4 + 1);
+        let next = Instant::now() + Duration::from_millis((base + jitter).min(2_000));
+        if next >= end {
+            return Err(Failure::NetworkLost);
+        }
+        sleep_until(next).await;
+        match remote.connect(Some(ticket), end).await {
+            Ok(active) => return Ok(active),
+            Err(AttemptError::Refused(reason)) => return Err(reason),
+            Err(AttemptError::Link) => base = (2 * base).min(2_000),
+        }
+    }
+}
+
+pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
+    let invite = Invite::load(&args.invite)?;
+    if args.handoff_stdout && !private_output_is_pipe() {
+        return Err(Failure::HandoffRefused);
+    }
+    let local = local_udp(args.local_port).map_err(|err| local_port_error(&err))?;
+    let port = local.local_addr().map_err(|_| Failure::HandoffRefused)?.port();
+    if port == args.local_peer_port {
+        return Err(Failure::HandoffRefused);
+    }
+    local.connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, args.local_peer_port)).await.map_err(|_| Failure::HandoffRefused)?;
+    emit(json!({"event":"listening", "port":port}));
+    state("connecting");
+
+    let stop = stop_requested();
+    tokio::pin!(stop);
+    let deadline = Instant::now() + JOIN_TIMEOUT;
+    let address = tokio::select! {
+        result = timeout_at(deadline, tokio::net::lookup_host(&invite.gateway)) =>
+            result.map_err(|_| Failure::ServerUnreachable)?.map_err(|_| Failure::ServerUnreachable)?.next()
+                .ok_or(Failure::ServerUnreachable)?,
+        result = &mut stop => return result.map_err(|_| Failure::HandoffRefused),
+    };
+    let bind = if address.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
+    let mut endpoint = quinn::Endpoint::client(bind).map_err(|_| Failure::ServerUnreachable)?;
+    let failed_identity = Arc::new(AtomicBool::new(false));
+    endpoint.set_default_client_config(tls::player_config(invite.pin, Arc::clone(&failed_identity))?);
+    let remote = Remote { endpoint, address, invite: &invite, failed_identity };
+    let mut active = tokio::select! {
+        attempt = remote.connect(None, deadline) => match attempt {
+            Ok(active) => active,
+            Err(AttemptError::Link) => return Err(Failure::ServerUnreachable),
+            Err(AttemptError::Refused(reason)) => return Err(reason),
+        },
+        result = &mut stop => return result.map_err(|_| Failure::HandoffRefused),
+    };
+    let metrics = Metrics::default();
+    if args.handoff_stdout {
+        send_handoff(port, &active.relay_passphrase)?;
+    }
+    let mut resumed = false;
+
+    loop {
+        let Active { conn, mut terminal, ticket, relay_passphrase: _ } = active;
+        emit(json!({"event":"ready", "resumed":resumed}));
+        state("tunnel_ready");
+        let reason = tokio::select! {
+            biased;
+            result = &mut stop => {
+                conn.close(CLOSE_LEAVE.into(), b"");
+                metrics.emit(PEER_LABEL);
+                state("stopped");
+                remote.endpoint.wait_idle().await;
+                return result.map_err(|_| Failure::HandoffRefused);
+            }
+            reason = terminal_reason(&mut terminal) => reason,
+            result = forward(&conn, &local, &metrics, Failure::HandoffRefused, None) =>
+                result.err().unwrap_or(Failure::NetworkLost),
+            result = report(&metrics, &invite) => result.err().unwrap_or(Failure::InviteExpired),
+        };
+        conn.close(CLOSE_ABORT.into(), b"");
+        metrics.emit(PEER_LABEL);
+        if reason != Failure::NetworkLost {
+            return Err(reason);
+        }
+        failure(Failure::NetworkLost, true);
+        state("reconnecting");
+        // Gateway is the authoritative lease clock; this is the maximum local retry budget after detection.
+        active = tokio::select! {
+            result = reopen(&remote, ticket, Instant::now() + RESUME_WINDOW) => result?,
+            result = &mut stop => return result.map_err(|_| Failure::HandoffRefused),
+        };
+        clear_waiting(&local, &metrics)?;
+        resumed = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invite(expires_unix: u64) -> InviteFile {
+        InviteFile { gateway: "127.0.0.1:1234".into(), server_name: "gateway.test".into(),
+            token: "a1".repeat(32), spki_sha256: "b2".repeat(32), expires_unix }
+    }
+
+    #[test]
+    fn invite_checks_expiry_and_does_not_accept_redirect_syntax() {
+        assert!(matches!(Invite::validate(invite(100), 100), Err(Failure::InviteExpired)));
+        let mut malformed = invite(101);
+        malformed.gateway = "https://gateway.test:1234".into();
+        assert!(matches!(Invite::validate(malformed, 100), Err(Failure::InviteInvalid)));
+        assert_eq!(Invite::validate(invite(101), 100).unwrap().pin, [0xb2; 32]);
+    }
+}

@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Route B loopback
+
+on:
+  push:
+    branches: [main]
+    paths: &route_b_paths
+      - .github/workflows/route-b.yml
+      - CMakeLists.txt
+      - cmake/**
+      - external/sco-core
+      - platform3/community-internet/transport/**
+      - qualification/platform3/community-internet/transport/**
+      - plugins/multiplayer/**
+      - server/**
+  pull_request:
+    paths: *route_b_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loopback:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+
+      - name: Build the transport and fixture probe
+        working-directory: platform3/community-internet/transport
+        run: cargo +stable build --locked --release -p sco-route-b --bin sco-route-b --example route_b_probe
+
+      - name: Run transport unit tests
+        working-directory: platform3/community-internet/transport
+        run: cargo +stable test --locked --workspace --release
+
+      - name: Configure with the pinned Core submodule
+        run: |
+          $out = Join-Path $PWD 'platform3/community-internet/transport/target/release'
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          $link = Join-Path $out "sco-route-b$suffix"
+          $probe = Join-Path $out "examples/route_b_probe$suffix"
+          cmake -S . -B build-route-b -DCMAKE_BUILD_TYPE=Release `
+            "-DSC_MP_ROUTE_B_EXECUTABLE=$link" "-DSC_MP_ROUTE_B_PROBE=$probe"
+
+      - name: Build the relay and Core stand-in
+        run: cmake --build build-route-b --config Release --parallel 4 --target sco-relay route_b_core_peer
+
+      - name: Run the real loopback transport test
+        run: ctest --test-dir build-route-b -C Release -R '^route_b_loopback$' --output-on-failure --no-tests=error

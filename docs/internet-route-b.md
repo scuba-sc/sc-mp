@@ -1,6 +1,7 @@
 # Route B: unlisted community multiplayer
 
-**P3-MP-019 design draft. Not implemented, lab-qualified, or run in game.**
+**P3-MP-019 design and Route B implementation draft. Not qualified on the matched
+two-network workload, integrated with the launcher, or run in game.**
 The owner selected Route B on 2026-12-06:
 
 > Design and qualify the separate, outside-game multiplayer program. KCD:MP is the bar for player experience and polish, not a source to copy. Keep the game sealed and rule 11 intact. Design around a straightforward install and join, reliable reconnect, understandable failures, and good behavior with loss, latency, and slow peers. Prove it in the lab with measured join/reconnect, tail latency, jitter, and queue/drop behavior before proposing wider playtests.
@@ -40,7 +41,7 @@ sco-relay (transport host, peer 1, never a player)
   declaration does not replace the client's checks of authenticated relay peer
   1, its generation-2 role and its player-only roster. A QUIC handshake, leased
   tunnel, or Core transport connection alone is not player readiness.
-- The unchanged relay has 16 transport seats including itself: at most 15
+- The relay still has 16 transport seats including itself: at most 15
   players. Generation 2 uses a 2-byte protocol announcement, up to 1,024-byte
   roster messages, up to 1,008-byte inner poses (1,048 up/1,024 down for nearby
   forwarding), and up to 164 bytes of reliable chat (160 bytes of text). Poses
@@ -85,6 +86,8 @@ stream head-of-line blocking under loss. A small bounded reliable stream is for
 control only. The helper does not retry application datagrams; Core retains its
 existing reliability semantics. UDP-blocked networks are reported as unreachable;
 this lane does not silently switch to TCP or route through another service.
+The draft's TLS provider uses classical cryptography; it does not negotiate
+post-quantum key exchange.
 
 ## Loss, queues and counters
 
@@ -104,17 +107,24 @@ may retransmit reliable units; there is no new chat replay or delivery receipt.
 | QUIC control, admission and fan-out | One ordered control stream, control messages capped at 4 KiB and bounded pending writes; close on malformed/overlong or stalled control rather than blocking data or other players. Bound handshakes globally and per source before authentication. Reserve and fairly service independent authorized peers; the relay's 15-player ceiling also caps gateway active leases. |
 
 The lab interface is `sco-route-b gateway --config FILE` and
-`sco-route-b player --invite-file FILE --local-port PORT`, with restricted
-fixture files, never a token on the command line. Versioned redacted NDJSON on
-stderr uses integer `v: 1` and `event` of `listening` (bound port), `ready`
-(tunnel authorized, not player-ready), `state`, `failure`, and `counters`.
-Counters include per-peer, per-stage and per-direction `rx_datagrams`,
-`tx_datagrams`, `drop_full`, `drop_expired`, `drop_invalid`, `drop_transport`,
-`queue_high_water_datagrams`, and `queue_high_water_bytes`; report more specific
-fragment, transport and close reasons where observable without counting one drop
-twice in the same total. Kernel drops, measured losses, delivered samples and
-unconfirmed application delivery are not interchangeable. Reports use lab-assigned
-opaque labels only; they do not export tokens, pins, addresses or payloads.
+`sco-route-b player --invite-file FILE --local-port PORT --local-peer-port PORT`.
+The second port is the expected sender on `127.0.0.1`, already bound by the lab
+stand-in, not a peer learned from the first packet. Use local port `0` for an
+ephemeral helper port and read the `listening` event. Keep fixture files
+restricted; never put a token on the command line.
+
+Versioned redacted NDJSON on stderr uses integer `v: 1`. Events include
+`listening` (`port`), `ready` (`resumed`, tunnel authorized, not player-ready),
+`state` (`state`), `failure` (`reason` and `message`), and `counters`. Counter
+records identify a process-local `peer` and `stage` (`udp_to_quic` or
+`quic_to_udp`) and include cumulative `rx_datagrams`, `tx_datagrams`,
+`drop_full`, `drop_expired`, `drop_invalid`, `drop_transport`,
+`queue_high_water_datagrams`, and `queue_high_water_bytes`. High-water marks
+are per-stage, not end-to-end occupancy. Kernel drops and library drops not
+reported by the transport stay unknown.
+Rates, fragment losses, delivered samples and unconfirmed application delivery
+are not interchangeable. Reports do not export tokens, pins, addresses or
+payloads.
 
 ## Reconnect and failures
 
@@ -150,10 +160,26 @@ Leave arrived; do not recycle it based on a crashed helper's claim.
 
 ## Operator and launcher contracts
 
-The gateway config names one listening endpoint, certificate and private key,
-one loopback relay endpoint, its matching player ceiling and the location of its
-relay passphrase, the token verifier store, resource limits and the audit sink.
-Fail preflight for invalid or missing configuration; a verified relay health
+Build the draft with
+`cargo build --locked --manifest-path platform3/community-internet/transport/Cargo.toml`.
+Run the real `sco-relay --loopback CONFIG` as the gateway backend; the default
+LAN/VPN listener is unchanged.
+
+The gateway config is JSON with `listen`, `relay` (exact `127.0.0.1:PORT`),
+`certificate` and `private_key` (PEM), `relay_passphrase_file`, `tokens_file`,
+`audit_log`, `audit_key_file`, and `max_players` (match the relay ceiling).
+File paths are relative to the config directory unless absolute. The token file
+contains an array of `{id,sha256,expires_unix}` records; `sha256` is the digest
+of the decoded 32-byte invite token and expiry is Unix seconds. The one invite
+file has `gateway`, `server_name` (the certificate name), `spki_sha256`,
+`token`, and `expires_unix`. Encode the pin and token as 64 lowercase hex digits.
+The audit key file holds a separate random 32-byte key encoded as hex.
+Replace the token file atomically to revoke a player or rotate a verifier.
+The gateway checks for changes every 500 ms and closes an affected tunnel;
+an unreadable or invalid replacement instead stops gateway admission.
+Generate fixture keys locally; never commit them or include them in evidence uploads.
+
+Fail preflight for invalid or missing configuration; a relay health
 check is distinct from a socket bind. Run as an unprivileged, dedicated identity
 with access to only the required secrets. Issue separate invites to players;
 store token verifiers rather than tokens on the gateway, and close active and
@@ -189,6 +215,12 @@ its absence or failure cannot refuse otherwise valid offline play. Qualify live
 OS scope, wrong local peer, revocation, lifecycle and rollback independently of
 the Linux tunnel lab. The exact production handoff is not established by this
 spec or by the Core endpoint ABI.
+
+For the controlled stand-in, `--handoff-stdout` writes the selected local
+port and volatile relay credential once to a caller-owned pipe; it rejects
+ordinary files and terminals. Normal status goes to stderr and never includes
+that credential. This pipe option does not establish a launcher's process
+identity, socket ownership readback, or sandbox.
 
 ## P3-MP-021 lab acceptance
 
