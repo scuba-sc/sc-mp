@@ -12,8 +12,9 @@ on the same runner for each pair, with Core
 `764ef7e5f97218c2dfabb0278a3e95e4838c51b2`. The candidate binary was built
 without the diagnostic feature. The full receipt hashes, binary hashes,
 jitter, queue highs, drops, unconfirmed copies, and gate inputs are in the
-[focused JSON](route-b-tune-summary.json). Each focused result is one
-matched pair, not a median or a statement of statistical significance.
+[focused JSON](route-b-tune-summary.json). The screen used **one observation
+per cell, always direct first**. It was not a repeated or counterbalanced
+A/B study, and it does not establish statistical significance.
 
 The fix uses Quinn's stock BBR congestion controller with the previous
 12,000-byte initial window. It keeps the 250 ms freshness limit and the
@@ -57,11 +58,16 @@ pair. Delivery and latency use the unaffected cohort.
 | 15 / reorder | 78.10 / 100.00 / 100.00 | 99.96 / 100.00 / 100.00 | 311.27 / 88.59 / 88.83 | 3,167.53 / 88.60 / 88.76 | 1,274.04 / 968.26 / 1,107.12 |
 | 15 / slow | 100.00 / 100.00 / 99.03 | 100.00 / 100.00 / 100.00 | 6.10 / 2.72 / 4.99 | 5.21 / 2.88 / 735.09 | 754.01 / 584.30 / 549.41 |
 
-The new pair's Join tail, pose jitter (p99 absolute consecutive delay
-change), and Linux netem drops are **direct / candidate**. Sampled UDP socket
-drops were zero on both paths in every focused pair.
+Join p99, pose delay variation (p99 absolute consecutive delay change in
+**send-sequence order** within a directed stream), and Linux netem drops are
+**direct / candidate**. Sampled UDP socket drops were zero in every focused
+pair. Replaying the retained application logs in send order reproduced the
+same numbers in all 24 measured arms, including the two slow controls. The
+JSON records the original run and per-arm log manifest hashes. The
+archived counter receipts predate terminal tags and cannot satisfy the
+revised counter-coverage gate; the archived performance verdict stays red.
 
-| Players / profile | Join p99 (ms) | Pose jitter p99 (ms) | Netem drops |
+| Players / profile | Join p99 (ms) | Pose IPDV p99 (ms) | Netem drops |
 | --- | ---: | ---: | ---: |
 | 3 / clean | 176.51 / 200.29 | 0.23 / 2.77 | 0 / 0 |
 | 3 / RTT200 | 1,334.18 / 2,274.63 | 91.04 / 91.71 | 0 / 0 |
@@ -251,10 +257,11 @@ fails setup, Join or recovery is reported separately, not discarded or counted
 as a zero-latency pass. Status messages below are emitted helper text; the lab
 does not claim a launcher or game showed them.
 
-The receipt retains p50/p90/p99/p99.9/max, per-stream RFC 3550 jitter, p99
-absolute consecutive delay change, expected/queued/delivered copies, sampled
-kernel queue highs/drops, client `QueueFull`, relay RSS, and candidate
-forwarder counters. A shaped receiver is separated from the other-to-other
+The historical receipt retains p50/p90/p99/p99.9/max, arrival-order per-stream
+RFC 3550 jitter and absolute delay variation, expected/queued/delivered copies,
+sampled kernel queue highs/drops, client `QueueFull`, relay RSS, and candidate
+forwarder counters. The send-sequence metric was not re-reduced for this
+historical matrix. A shaped receiver is separated from the other-to-other
 cohort. Kernel queue highs are lower bounds; transport counters and UDP
 observations do not expose the stock relay's internal Core queues. Those
 per-link measurements would need a separate telemetry draft. No throughput or

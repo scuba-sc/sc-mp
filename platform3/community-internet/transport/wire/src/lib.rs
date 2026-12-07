@@ -11,6 +11,7 @@ mod status;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fmt;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -160,6 +161,7 @@ pub async fn write_control<T: Serialize>(send: &mut quinn::SendStream, value: &T
 #[derive(Default)]
 pub struct Metrics {
     stages: Mutex<[Counters; 2]>,
+    generations: AtomicU64,
 }
 
 impl Metrics {
@@ -178,8 +180,29 @@ impl Metrics {
         (outbound.rx_datagrams, outbound.tx_datagrams, outbound.drop_expired)
     }
 
-    pub fn emit(&self, peer: u64) {
-        status::emit_counters(self, peer);
+    /// Open a forwarding lifetime after admission. A resumed peer keeps its counters,
+    /// but owes a new terminal snapshot for the new forwarding lifetime.
+    pub fn ready(&self, peer: u64, resumed: bool) -> CounterScope<'_> {
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed) + 1;
+        emit(serde_json::json!({"event": "ready", "peer": peer, "generation": generation, "resumed": resumed}));
+        CounterScope { metrics: self, peer, generation }
+    }
+}
+
+pub struct CounterScope<'a> {
+    metrics: &'a Metrics,
+    peer: u64,
+    generation: u64,
+}
+
+impl CounterScope<'_> {
+    pub fn periodic(&self) {
+        status::emit_counters(self, false);
+    }
+
+    /// Snapshot both directions after the forwarder and its queues have been dropped.
+    pub fn finish(self) {
+        status::emit_counters(&self, true);
     }
 }
 

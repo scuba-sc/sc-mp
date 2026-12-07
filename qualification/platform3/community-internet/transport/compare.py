@@ -24,8 +24,27 @@ TEARDOWN_GRACE_S = 8
 
 GATEWAY_PORT = 64300
 HELPER_PORT = 64400
+COUNTER_STAGES = ("udp_to_quic", "quic_to_udp")
 STAT_FIELDS = ("rx_datagrams", "tx_datagrams", "drop_full", "drop_expired", "drop_invalid",
                "drop_transport", "queue_high_water_datagrams", "queue_high_water_bytes")
+
+
+def counter_scope(record):
+    if not isinstance(record, dict):
+        raise ValueError("invalid forwarding record")
+    peer, generation = record.get("peer"), record.get("generation")
+    if type(peer) is not int or peer < 0 or type(generation) is not int or generation < 1:
+        raise ValueError("invalid forwarding peer/generation")
+    return peer, generation
+
+
+def counter_stage(record):
+    stage = record.get("stage")
+    if (stage not in COUNTER_STAGES or
+            ("generation" in record and record.get("direction") != stage) or
+            any(type(record.get(k)) is not int or record[k] < 0 for k in STAT_FIELDS)):
+        raise ValueError("invalid forwarding counters")
+    return stage
 
 
 class Status(Child):
@@ -33,15 +52,17 @@ class Status(Child):
         super().__init__(*args, **kwargs)
         self.records = []
 
-    def poll(self):
+    def poll(self, complete=False):
         while True:
             position = self.read.tell()
             line = self.read.readline()
             if not line.endswith("\n"):
+                if complete and line:
+                    raise RuntimeError(f"{self.path.stem}: truncated helper status record")
                 self.read.seek(position)
                 return
             record = json.loads(line)
-            if record.get("v") != 1 or not isinstance(record.get("event"), str):
+            if not isinstance(record, dict) or record.get("v") != 1 or not isinstance(record.get("event"), str):
                 raise RuntimeError(f"{self.path.stem}: invalid helper status record")
             self.records.append(record)
 
@@ -65,12 +86,15 @@ class Status(Child):
             self.records.clear()
             with self.path.open(encoding="utf-8") as source:
                 self.read = source
-                self.poll()
+                self.poll(complete=True)
         else:
-            self.poll()
+            self.poll(complete=True)
         rows = {}
+        ready, terminal = [], []
         status_loss = dict(dropped_lifecycle=0, dropped_counters=0)
         for r in self.records:
+            if r["event"] == "ready":
+                ready.append(r)
             if r["event"] == "status_loss":
                 for key in status_loss:
                     if type(r.get(key)) is not int or r[key] < 0:
@@ -78,15 +102,34 @@ class Status(Child):
                     status_loss[key] += r[key]
             if r["event"] != "counters":
                 continue
-            if r.get("stage") not in {"udp_to_quic", "quic_to_udp"} or any(
-                    type(r.get(k)) is not int or r[k] < 0 for k in STAT_FIELDS):
-                raise RuntimeError(f"{self.path.stem}: invalid forwarding counters")
-            rows[(r.get("peer"), r["stage"])] = r
+            stage = counter_stage(r)
+            key = r.get("peer"), stage
+            previous = rows.get(key)
+            if "generation" in r or "terminal" in r:
+                _, generation = counter_scope(r)
+                if type(r.get("terminal")) is not bool:
+                    raise ValueError("invalid forwarding counter phase")
+                if r["terminal"]:
+                    terminal.append(r)
+                if previous is not None and "generation" in previous:
+                    if generation < previous["generation"]:
+                        raise ValueError("regressed forwarding generation")
+                    if generation == previous["generation"] and previous["terminal"] and not r["terminal"]:
+                        if any(r[k] > previous[k] for k in STAT_FIELDS):
+                            raise ValueError("forwarding counters advanced after the terminal snapshot")
+                        continue
+                    if any(r[k] < previous[k] for k in STAT_FIELDS):
+                        raise ValueError("regressed forwarding counters")
+            elif previous is not None and "generation" in previous:
+                raise ValueError("unscoped forwarding counters after scoped counters")
+            rows[key] = r
         return {"counters": list(rows.values()),
+                "forwarding_ready": ready,
+                "terminal_counters": terminal,
                 "status_loss": status_loss,
                 "failure_status": [r for r in self.records if r["event"] == "failure"],
                 "stopped": any(r["event"] == "state" and r.get("state") == "stopped" for r in self.records),
-                "resume_count": sum(r["event"] == "ready" and r.get("resumed") is True for r in self.records)}
+                "resume_count": sum(r.get("resumed") is True for r in ready)}
 
 
 class Candidate:

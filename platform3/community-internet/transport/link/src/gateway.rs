@@ -430,7 +430,7 @@ async fn tunnel(
     let (kind, forwarding_stopped_at) = if let Some(kind) = early {
         (kind, None)
     } else {
-        emit(json!({"event": "ready", "peer": peer, "resumed": resumed}));
+        let counters = metrics.ready(peer, resumed);
         let sent_before = metrics.udp_datagrams_sent();
         let mut reports = periodic(METRICS_PERIOD);
         let kind = {
@@ -446,7 +446,7 @@ async fn tunnel(
                         Err(reason) => ExitKind::Refused(reason),
                     },
                     _ = reports.tick() => {
-                        metrics.emit(peer);
+                        counters.periodic();
                         #[cfg(feature = "lab-diagnosis")]
                         if let Some(path) = &lab_path {
                             path.sample(LabPathPhase::Periodic);
@@ -456,7 +456,7 @@ async fn tunnel(
             }
         }; // Drop the old forwarder, including its queued frames, before closing.
         let stopped_at = (metrics.udp_datagrams_sent() != sent_before).then(Instant::now);
-        metrics.emit(peer);
+        counters.finish();
         (kind, stopped_at)
     };
     #[cfg(feature = "lab-diagnosis")]

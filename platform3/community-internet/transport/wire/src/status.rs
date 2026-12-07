@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{Counters, Metrics};
+use super::{CounterScope, Counters};
 use serde::Serialize;
 use serde_json::Value;
 use std::io::{self, Cursor, Write};
@@ -44,13 +44,20 @@ struct Snapshot {
     v: u8,
     event: &'static str,
     peer: u64,
+    generation: u64,
+    terminal: bool,
     stage: &'static str,
     direction: &'static str,
     #[serde(flatten)]
     counters: Counters,
 }
 
-type CounterPair = (u64, [Counters; 2]);
+struct CounterPair {
+    peer: u64,
+    generation: u64,
+    terminal: bool,
+    stages: [Counters; 2],
+}
 
 #[derive(Default)]
 struct Shared {
@@ -105,12 +112,14 @@ impl Status {
         let _ = self.wake.try_send(());
     }
 
-    fn counters(&self, metrics: &Metrics, peer: u64) {
+    fn counters(&self, scope: &CounterScope<'_>, terminal: bool) {
         let sent = {
             // Snapshot and enqueue under the same lock so concurrent reports stay ordered.
             // Nothing holding this lock writes or waits for the status writer.
-            let stages = metrics.stages.lock().unwrap();
-            self.counters.try_send((peer, *stages)).is_ok()
+            let stages = scope.metrics.stages.lock().unwrap();
+            self.counters.try_send(CounterPair {
+                peer: scope.peer, generation: scope.generation, terminal, stages: *stages,
+            }).is_ok()
         };
         if !sent {
             self.shared.dropped_counters.fetch_add(2, Ordering::Relaxed);
@@ -160,12 +169,12 @@ fn run(
                     loss.dropped_lifecycle = loss.dropped_lifecycle.saturating_add(1);
                 }
             }
-            if let Ok((peer, stages)) = counters.try_recv() {
+            if let Ok(CounterPair { peer, generation, terminal, stages }) = counters.try_recv() {
                 wrote = true;
                 for (stage, counters) in ["udp_to_quic", "quic_to_udp"].into_iter().zip(stages) {
                     write_audit_unhealthy(&mut out, shared, &mut audit_unhealthy_written);
                     if !write_record(&mut out, &Snapshot {
-                        v: 1, event: "counters", peer, stage, direction: stage, counters,
+                        v: 1, event: "counters", peer, generation, terminal, stage, direction: stage, counters,
                     }) {
                         loss.dropped_counters = loss.dropped_counters.saturating_add(1);
                     }
@@ -219,9 +228,9 @@ pub fn emit_audit_unhealthy() {
     }
 }
 
-pub(super) fn emit_counters(metrics: &Metrics, peer: u64) {
+pub(super) fn emit_counters(scope: &CounterScope<'_>, terminal: bool) {
     if let Some(status) = global() {
-        status.counters(metrics, peer);
+        status.counters(scope, terminal);
     }
 }
 
@@ -236,6 +245,7 @@ pub fn flush_status(timeout: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Metrics;
     use serde_json::json;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -270,13 +280,14 @@ mod tests {
         let output = GatedOutput { entered, release: permit, lines: Arc::clone(&lines) };
         let (status, worker) = Status::start(move || output).unwrap();
         let metrics = Metrics::default();
+        let scope = CounterScope { metrics: &metrics, peer: 8, generation: 1 };
         let mut seen = 0;
 
         for round in 0..2 {
             status.emit(json!({"event": "gate"}));
             writing.recv_timeout(TEST_TIMEOUT).unwrap();
             for _ in 0..COUNTER_CAPACITY + 7 {
-                status.counters(&metrics, 8);
+                status.counters(&scope, false);
             }
             for seq in 0..LIFECYCLE_CAPACITY + 5 {
                 status.emit(json!({"event": "ready", "round": round, "seq": seq, "v": 999}));
@@ -323,7 +334,7 @@ mod tests {
         for seq in 0..LIFECYCLE_CAPACITY {
             status.emit(json!({"event": "ready", "seq": seq}));
         }
-        status.counters(&Metrics::default(), 8);
+        status.counters(&CounterScope { metrics: &Metrics::default(), peer: 8, generation: 1 }, true);
         status.emit_audit_unhealthy();
         status.emit_audit_unhealthy();
         assert!(!status.flush(Duration::from_millis(10)));

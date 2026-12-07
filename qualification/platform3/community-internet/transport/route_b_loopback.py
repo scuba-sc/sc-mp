@@ -237,6 +237,11 @@ class Child:
                 f"{self.label}: invalid {stage} counters")
         require(event["rx_datagrams"] >= event["tx_datagrams"], f"{self.label}: counter accounting lost samples")
 
+    def terminal_counters(self, ready):
+        for stage in ("udp_to_quic", "quic_to_udp"):
+            self.event("counters", peer=ready["peer"], generation=ready["generation"],
+                       terminal=True, stage=stage, direction=stage)
+
 
 class Gate:
     """Drop encrypted UDP in both directions without reassigning either visible port."""
@@ -560,7 +565,7 @@ def reconnect_and_expire(lab, gateway, gateway_port):
 
 
 def stop_player(player, *, budget_expired):
-    player.event("ready", resumed=False)
+    ready = player.event("ready", resumed=False)
     player.event("state", state="tunnel_ready")
     checkpoint = player.mark()
     require(player.process.poll() is None, f"{player.label}: exited before the stop signal")
@@ -580,6 +585,7 @@ def stop_player(player, *, budget_expired):
         states = [item["state"] for item in events if item["event"] == "state"]
         require(states == ["stopped"] and not any(item["event"] in ("failure", "ready") for item in events),
                 f"{player.label}: explicit stop reported failure or reconnected instead of stopping")
+    player.terminal_counters(ready)
 
 
 def explicit_stop(lab, gateway, gateway_port):
@@ -588,8 +594,10 @@ def explicit_stop(lab, gateway, gateway_port):
         invite = lab.invite("clean-stop", gateway_port)
         checkpoint = gateway.mark()
         with lab.player("clean stop", invite, peer_port) as player:
-            first = gateway.event("ready", since=checkpoint, resumed=False)["peer"]
+            admitted = gateway.event("ready", since=checkpoint, resumed=False)
+            first = admitted["peer"]
             stop_player(player, budget_expired=False)
+            gateway.terminal_counters(admitted)
 
         # Admit the same token again. No Core datagrams were sent, so a clean
         # gateway Leave retires the lease without holding a relay seat.

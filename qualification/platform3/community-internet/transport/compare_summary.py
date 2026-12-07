@@ -8,7 +8,7 @@ from pathlib import Path
 import statistics
 
 from baseline import COUNTS, NS, PROFILES, digest, distribution, duration
-from compare import FOCUSED, REPETITIONS, TEARDOWN_GRACE_S
+from compare import COUNTER_STAGES, FOCUSED, REPETITIONS, STAT_FIELDS, TEARDOWN_GRACE_S, counter_scope, counter_stage
 
 LANES = ("direct", "candidate")
 LOSS = ("random1", "random3", "random5", "burst1", "burst3", "burst5")
@@ -39,7 +39,7 @@ def extract(run):
             prefix = f"{cohort}_{label}"
             for p in ("p50", "p90", "p99", "p99.9", "max"):
                 result[f"{prefix}_{p}_ms"] = channel["delivery_ms"][p]
-            result[f"{prefix}_rfc3550_stream_p99_ms"] = channel["rfc3550_final_stream_jitter_ms"]["p99"]
+            result[f"{prefix}_send_order_ewma_p99_ms"] = channel["send_order_ewma_stream_jitter_ms"]["p99"]
             result[f"{prefix}_abs_ipdv_p99_ms"] = channel["ipdv_abs_ms"]["p99"]
             for name in ("delivery_ratio", "deliveries", "unconfirmed_queued_copies", "offered_recipient_copies"):
                 result[f"{prefix}_{name}"] = channel[name]
@@ -113,6 +113,53 @@ def lane_view(run):
     return view
 
 
+def check_forwarding(state, name, gateway, failures):
+    if not all(isinstance(state.get(key), list) for key in ("forwarding_ready", "terminal_counters", "counters")):
+        failures.append(f"{name}: no scoped forwarding Ready/terminal counter evidence")
+        return 0, 0
+    ready, latest, terminal, previous, selected = set(), {}, {}, {}, {}
+    try:
+        for row in state["forwarding_ready"]:
+            peer, generation = scope = counter_scope(row)
+            if (row.get("event") != "ready" or row.get("v") != 1 or (peer != 0) != gateway or
+                    generation != latest.get(peer, 0) + 1 or row.get("resumed") is not (generation > 1)):
+                raise ValueError(f"invalid forwarding Ready for peer {peer}, generation {generation}")
+            ready.add(scope)
+            latest[peer] = generation
+
+        for row in state["terminal_counters"]:
+            peer, generation = scope = counter_scope(row)
+            stage = counter_stage(row)
+            if row.get("event") != "counters" or row.get("v") != 1 or row.get("terminal") is not True:
+                raise ValueError("invalid terminal counter record")
+            if scope not in ready:
+                failures.append(f"{name}: orphan terminal counter for peer {peer}, generation {generation}/{stage}")
+                continue
+            before = previous.get((peer, stage))
+            if before is not None and (generation <= before["generation"] or any(row[k] < before[k] for k in STAT_FIELDS)):
+                raise ValueError(f"duplicate or regressed terminal counters for peer {peer}, generation {generation}/{stage}")
+            terminal[scope, stage] = previous[peer, stage] = row
+
+        for row in state["counters"]:
+            peer, generation = scope = counter_scope(row)
+            stage = counter_stage(row)
+            if latest.get(peer) != generation or (scope, stage) in selected:
+                raise ValueError(f"unexpected latest counters for peer {peer}, generation {generation}/{stage}")
+            selected[scope, stage] = row
+    except ValueError as exc:
+        failures.append(f"{name}: {exc}")
+
+    for peer, generation in sorted(ready):
+        for stage in COUNTER_STAGES:
+            key = (peer, generation), stage
+            end = terminal.get(key)
+            if end is None:
+                failures.append(f"{name}: missing terminal counters for peer {peer}, generation {generation}/{stage}")
+            elif latest[peer] == generation and selected.get(key) != end:
+                failures.append(f"{name}: latest counters do not match terminal snapshot for peer {peer}, generation {generation}/{stage}")
+    return len(latest), len(ready) - len(latest)
+
+
 def check_pair(cell, raw):
     def limit(name, actual, bound, units, reference=None):
         passed = actual is not None and bound is not None and actual <= bound
@@ -129,22 +176,35 @@ def check_pair(cell, raw):
         for issue in run.get("issues", []):
             cell["failures"].append(f"{label}: {issue}")
         measured = run["status"] == "measured"
+        player_ids = set(range(1, cell["players"] + 1))
+        joined = (set(map(int, run["workload"]["join_per_player_ms"])) if measured
+                  else set(run.get("observed_ready_players", [])))
         if not measured:
             cell["failures"].append(f"{label}: {run['status']} ({run.get('detail', 'no detail')})")
-            if "observed_ready_players" in run and len(run["observed_ready_players"]) != cell["players"]:
-                ready = len(run["observed_ready_players"])
+            if "observed_ready_players" in run and joined != player_ids:
+                ready = len(joined)
                 cell["failures"].append(f"{label}: only {ready}/{cell['players']} initial Joins observed")
         if lane == "candidate":
             processes = run.get("candidate") or {}
-            expected = {"gateway"} | {
-                f"helper-{p}-{2 if profile == 'outage' and p == cell['players'] else 1}"
-                for p in range(1, cell["players"] + 1)
-            }
+            expected = {"gateway", *(f"helper-{p}-1" for p in player_ids)}
+            admitted_helpers = {f"helper-{p}-1" for p in joined}
+            retired_helper = None
+            if profile == "outage":
+                last = cell["players"]
+                retired_helper = f"helper-{last}-1"
+                expected.add(f"helper-{last}-2")
+                if measured:
+                    recovered = set(map(int, run["workload"]["reconnect_per_player"]))
+                    if recovered != {last}:
+                        cell["failures"].append(f"{label}: incomplete outage replacement Join")
+                    admitted_helpers.update(f"helper-{p}-2" for p in recovered)
             if measured and not expected.issubset(processes):
                 cell["failures"].append(f"{label}: incomplete helper or gateway lifecycle")
+            observed_helpers, helper_resumes = set(), 0
+            gateway_admissions, gateway_resumes = 0, 0
             for process, state in processes.items():
                 name = f"{label}/{process}"
-                retired = profile == "outage" and state.get("retired_after_fault")
+                retired = process == retired_helper and state.get("retired_after_fault")
                 for event in state.get("failure_status", []):
                     if not retired and (not event.get("retrying") or profile not in FAULT):
                         cell["failures"].append(f"{name}: {event['reason']}")
@@ -157,6 +217,13 @@ def check_pair(cell, raw):
                     cell["failures"].append(f"{name}: unreadable process status ({state['status_error']['detail']})")
                 if any(state.get("status_loss", {}).values()):
                     cell["failures"].append(f"{name}: status loss {state['status_loss']}")
+                admissions, resumes = check_forwarding(state, name, process == "gateway", cell["failures"])
+                if process == "gateway":
+                    gateway_admissions, gateway_resumes = admissions, resumes
+                elif process.startswith("helper-"):
+                    if admissions:
+                        observed_helpers.add(process)
+                    helper_resumes += resumes
                 if not measured:
                     continue
                 counters = state.get("counters", [])
@@ -168,12 +235,21 @@ def check_pair(cell, raw):
                             cell["failures"].append(f"{name}/{counter['stage']}: {key}={counter[key]} > {cap}")
                     if profile == "clean" and counter["drop_full"]:
                         cell["failures"].append(f"{name}/{counter['stage']}: clean drop_full={counter['drop_full']}")
+            for process in sorted(admitted_helpers - observed_helpers):
+                cell["failures"].append(f"{label}/{process}: no forwarding Ready for observed Join")
+            # Gateway Ready has an opaque peer label. Core Join and helper Ready
+            # independently bound the minimum fresh admissions and resumes it owes.
+            required_admissions = len(admitted_helpers | observed_helpers)
+            if gateway_admissions < required_admissions:
+                cell["failures"].append(f"{label}/gateway: {gateway_admissions}/{required_admissions} fresh admissions for observed helper lifetimes")
+            if gateway_resumes < helper_resumes:
+                cell["failures"].append(f"{label}/gateway: {gateway_resumes}/{helper_resumes} resumes for observed helper lifetimes")
         if measured:
             seconds = duration("slow" if label.endswith("/control") else profile)
             if (run.get("duration_s") != seconds or run["load_stop_ns"] - run["load_start_ns"] != seconds * NS or
                     run.get("profile") != profile or run.get("players") != cell["players"] or run.get("transport") != lane):
                 cell["failures"].append(f"{label}: workload identity/duration mismatch")
-            if run["workload"]["join_ms"]["n"] != cell["players"]:
+            if joined != player_ids or run["workload"]["join_ms"]["n"] != cell["players"]:
                 cell["failures"].append(f"{label}: incomplete full-capacity Join")
             for process, code in run["exit_codes"].items():
                 if not process.startswith("helper-") and process != "gateway" and code != 0:

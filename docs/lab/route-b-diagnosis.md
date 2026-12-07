@@ -44,10 +44,11 @@ application queue. It does not test saturation by multi-fragment payloads.
 not the initial window, FIFO, or deadline. Median gateway cwnd rose from
 2,604 to 361,984 bytes, handoff blockage fell from 78.45% to 0.70%, and
 queue-full discards from 60,686 to zero (459 rate drops still recorded).
-Pose p99 fell from 668.4 to 266.0 ms and p99 consecutive delay variation
-from 311.0 to 96.8 ms. Join p99 was 4.89 s stock versus 2.94 s BBR. BBR
-did **not** remove loss declarations: it declared 39,905 losses in 83,875
-sent packets and coincided with 1,131 netem drops and a full 64-packet
+Pose p99 fell from 668.4 to 266.0 ms, and the p99 absolute consecutive
+delay change in send order fell from 311.0 to 96.8 ms. Join p99 was 4.89 s
+stock versus 2.94 s BBR. BBR did **not** remove loss declarations: it
+declared 39,905 losses in 83,875 sent packets and coincided with 1,131
+netem drops and a full 64-packet
 netem queue. Raising only Cubic's initial window still left a 2,748 B
 median window, 78.37% blocked handoff and about 60,000 full drops.
 NewReno hit 2,400 B and 83.57% blocked. This isolates recovery from repeated
@@ -199,6 +200,12 @@ payloads and sequence values are not written to the diagnostic events.
 Full per-connection samples and Linux queue observations are in the Actions
 cell artifacts named by the JSON ledger. A nonzero teardown exit and an
 8-second violation remain failures even if application measurements completed.
+
+Delay variation follows sender sequence within each source, destination, and
+channel stream. Offline replay of the retained application logs reproduced
+the same delay-variation distributions in all 27 measured arms. The JSON
+binds each replay to its original hosted cell and player-log manifest. The
+failed random-loss Join arm still has no workload delay-variation sample.
 
 ## Security and production boundaries
 

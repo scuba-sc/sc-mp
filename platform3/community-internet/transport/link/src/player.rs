@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use route_b_wire::{Failure, MIN_QUIC_DATAGRAM, Metrics, Reply, Request, emit, forward, read_control, write_control};
+use route_b_wire::{CounterScope, Failure, MIN_QUIC_DATAGRAM, Metrics, Reply, Request, emit, forward, read_control, write_control};
 #[cfg(feature = "lab-diagnosis")]
 use route_b_wire::{LabPath, LabPathPhase, LabShutdownStage};
 use serde::{Deserialize, Serialize};
@@ -215,7 +215,7 @@ async fn terminal_reason(read: &mut quinn::RecvStream) -> Failure {
 }
 
 async fn report(
-    metrics: &Metrics,
+    counters: &CounterScope<'_>,
     invite: &Invite,
     #[cfg(feature = "lab-diagnosis")] lab_path: Option<&LabPath<'_>>,
 ) -> Result<(), Failure> {
@@ -223,7 +223,7 @@ async fn report(
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        metrics.emit(PEER_LABEL);
+        counters.periodic();
         #[cfg(feature = "lab-diagnosis")]
         if let Some(path) = lab_path {
             path.sample(LabPathPhase::Periodic);
@@ -350,7 +350,7 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
         let Active { conn, mut terminal, ticket, relay_passphrase: _ } = active;
         #[cfg(feature = "lab-diagnosis")]
         let lab_path = LabPath::new(&conn, PEER_LABEL);
-        emit(json!({"event":"ready", "resumed":resumed}));
+        let counters = metrics.ready(PEER_LABEL, resumed);
         state("tunnel_ready");
         let outcome = tokio::select! {
             biased;
@@ -359,7 +359,7 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
             result = forward(&conn, &local, &metrics, Failure::HandoffRefused, None) =>
                 Ok(result.err().unwrap_or(Failure::NetworkLost)),
             result = report(
-                &metrics, &invite,
+                &counters, &invite,
                 #[cfg(feature = "lab-diagnosis")] lab_path.as_ref(),
             ) => Ok(result.err().unwrap_or(Failure::InviteExpired)),
         };
@@ -376,7 +376,7 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
                 let deadline = Instant::now() + STOP_GRACE;
                 conn.close(CLOSE_LEAVE.into(), b"");
                 drop(terminal);
-                metrics.emit(PEER_LABEL);
+                counters.finish();
                 #[cfg(feature = "lab-diagnosis")]
                 if let Some(path) = &lab_path {
                     path.player_shutdown(LabShutdownStage::Wait);
@@ -406,7 +406,7 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
             path.sample(LabPathPhase::Final);
         }
         conn.close(CLOSE_ABORT.into(), b"");
-        metrics.emit(PEER_LABEL);
+        counters.finish();
         if reason != Failure::NetworkLost {
             return Err(reason);
         }

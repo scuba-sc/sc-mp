@@ -285,7 +285,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 0.653599,
-      "unaffected_chat_ipdv_p99_ms": 0.47193
+      "unaffected_chat_ipdv_p99_ms": 0.47193,
+      "jitter_log_source": "route-b-diagnosis-logs-p3-clean-1/baseline",
+      "jitter_log_manifest_sha256": "7655466b1ad6a843d62bc5fab1c71346bf17cd58f746bf7bd61d851cad577259",
+      "receipt_sha256": "264dee0259d96708da74b5bceaef6c31e7dc834343891381f913388ae4d9a81d",
+      "unaffected_pose_send_order_ewma_p99_ms": 0.1736377542774088,
+      "unaffected_chat_send_order_ewma_p99_ms": 0.09591161430635586
     },
     {
       "lane": "p3-clean",
@@ -592,7 +597,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 1.095646,
-      "unaffected_chat_ipdv_p99_ms": 0.671661
+      "unaffected_chat_ipdv_p99_ms": 0.671661,
+      "jitter_log_source": "route-b-diagnosis-logs-p3-clean-1/chat-stream",
+      "jitter_log_manifest_sha256": "17f73cc4b6f744d26aada92b838175db9b8f988b2ed858a176bdd1a5b80d4c3b",
+      "receipt_sha256": "09594929d58a937bb257f719f3d6866df91ec76741ee0b0797b6ecb63fcfa3d8",
+      "unaffected_pose_send_order_ewma_p99_ms": 0.2209928826947462,
+      "unaffected_chat_send_order_ewma_p99_ms": 0.09226156437785746
     },
     {
       "lane": "p3-clean",
@@ -899,7 +909,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 0.767182,
-      "unaffected_chat_ipdv_p99_ms": 0.536061
+      "unaffected_chat_ipdv_p99_ms": 0.536061,
+      "jitter_log_source": "route-b-diagnosis-logs-p3-clean-1/latest",
+      "jitter_log_manifest_sha256": "7127233260fb24a7a0a447f42819afd2b5f2117a1dc8d3c68fcdc5a1b9b4277d",
+      "receipt_sha256": "2eb0b11522bec1aa0088f10e3bf94a8f42d78b597e46118d53959ee40170e97c",
+      "unaffected_pose_send_order_ewma_p99_ms": 0.2050203651151206,
+      "unaffected_chat_send_order_ewma_p99_ms": 0.1324395179643669
     },
     {
       "lane": "p15-rtt80",
@@ -1175,7 +1190,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 137.853001,
-      "unaffected_chat_ipdv_p99_ms": 9371.312085
+      "unaffected_chat_ipdv_p99_ms": 9371.312085,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt80-1/baseline",
+      "jitter_log_manifest_sha256": "70d26d1430b632aff25ac1b344fe33f512da73e65fd3faa66b9f33d77694ca17",
+      "receipt_sha256": "3aac6958fb0c3c5a1bddc9fa19054969c3ebd047d5796947aee6a8d2aa242e18",
+      "unaffected_pose_send_order_ewma_p99_ms": 56.122668563618625,
+      "unaffected_chat_send_order_ewma_p99_ms": 1330.0366413797844
     },
     {
       "lane": "p15-rtt80",
@@ -1482,7 +1502,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 113.999848,
-      "unaffected_chat_ipdv_p99_ms": 446.420631
+      "unaffected_chat_ipdv_p99_ms": 446.420631,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt80-1/buffer32",
+      "jitter_log_manifest_sha256": "763b40875e98a0144f6bd86cc3d0ffd4ea829cc0e41ca2a1386fe06c44c94f26",
+      "receipt_sha256": "cb37a6089b51b79a12aa48dcb30af8a04174f2881109be9e38b5cff5b6b0bfc3",
+      "unaffected_pose_send_order_ewma_p99_ms": 41.49884431764149,
+      "unaffected_chat_send_order_ewma_p99_ms": 106.64684063845532
     },
     {
       "lane": "p15-rtt80",
@@ -1789,7 +1814,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 89.966145,
-      "unaffected_chat_ipdv_p99_ms": 11743.169255
+      "unaffected_chat_ipdv_p99_ms": 11743.169255,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt80-1/deadline1rtt",
+      "jitter_log_manifest_sha256": "0da59d86d40575ba10614bc43a02e30066aa58aec7f111a97048918d2c4ac9a3",
+      "receipt_sha256": "e7d5432bdc24e37246cb61f68b3399124bc791152463a97b2c560d1cf0eb7c1d",
+      "unaffected_pose_send_order_ewma_p99_ms": 37.366398201562,
+      "unaffected_chat_send_order_ewma_p99_ms": 1412.8012464398494
     },
     {
       "lane": "p15-rtt80",
@@ -2096,7 +2126,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 121.182033,
-      "unaffected_chat_ipdv_p99_ms": 9769.58463
+      "unaffected_chat_ipdv_p99_ms": 9769.58463,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt80-1/deadline4rtt",
+      "jitter_log_manifest_sha256": "b36427414bff6bca569626175ebb630dbda64c68bd28c98dbd098caac6e3d78f",
+      "receipt_sha256": "defc97a4d206b6948e2c7ded333df91739bd57d5bfefb4588186883aaa47fb72",
+      "unaffected_pose_send_order_ewma_p99_ms": 50.9056101949737,
+      "unaffected_chat_send_order_ewma_p99_ms": 1530.8289372678378
     },
     {
       "lane": "p15-rtt80",
@@ -2403,7 +2438,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 95.984312,
-      "unaffected_chat_ipdv_p99_ms": 223.565839
+      "unaffected_chat_ipdv_p99_ms": 223.565839,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt80-1/latest",
+      "jitter_log_manifest_sha256": "66ff386801a3ff6c9cf33aac9d4adedfd7c25472c186a508d9bbb005852b3e83",
+      "receipt_sha256": "e223fb1a8b2bcf163ad312547349b23ba09896a79545dbad54609ee9965ceec0",
+      "unaffected_pose_send_order_ewma_p99_ms": 41.45402145603965,
+      "unaffected_chat_send_order_ewma_p99_ms": 49.714389732518455
     },
     {
       "lane": "p15-rtt80",
@@ -2710,7 +2750,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 119.89007,
-      "unaffected_chat_ipdv_p99_ms": 80.255467
+      "unaffected_chat_ipdv_p99_ms": 80.255467,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt80-1/chat-stream",
+      "jitter_log_manifest_sha256": "daacf6fb45a899c32d544b8c1e878a2029b5421b3803fc7c062e9ba6b834889f",
+      "receipt_sha256": "5f5ec01a6ba6d5b99927f609ee81989021e8c01d58ee22708ac32910832a776d",
+      "unaffected_pose_send_order_ewma_p99_ms": 48.899405008171186,
+      "unaffected_chat_send_order_ewma_p99_ms": 24.855952902044457
     },
     {
       "lane": "p15-rtt200",
@@ -2986,7 +3031,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 311.024691,
-      "unaffected_chat_ipdv_p99_ms": 21911.594752
+      "unaffected_chat_ipdv_p99_ms": 21911.594752,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/baseline",
+      "jitter_log_manifest_sha256": "becb0a5f0be44ea05fbbbbff764dc3926f4a594305d9eb4bbfc00bf54bad6d6a",
+      "receipt_sha256": "705a6804958f1829ccd4a68a878bee6d5227d665a230819f5225ebf99f836ffc",
+      "unaffected_pose_send_order_ewma_p99_ms": 108.83952297959208,
+      "unaffected_chat_send_order_ewma_p99_ms": 1468.633302240097
     },
     {
       "lane": "p15-rtt200",
@@ -3293,7 +3343,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 481.780087,
-      "unaffected_chat_ipdv_p99_ms": 10689.799376
+      "unaffected_chat_ipdv_p99_ms": 10689.799376,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/buffer32",
+      "jitter_log_manifest_sha256": "684e323ee1d5b361461c611fbc7083621becdd41f86131f6c13d78b430d1b3c5",
+      "receipt_sha256": "0f64fd3f7ade299c14d6e09b9588ff9d2db32dca11c0567831c28e2cdf1491d8",
+      "unaffected_pose_send_order_ewma_p99_ms": 174.35689212101138,
+      "unaffected_chat_send_order_ewma_p99_ms": 1555.7132712698135
     },
     {
       "lane": "p15-rtt200",
@@ -3600,7 +3655,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 341.780305,
-      "unaffected_chat_ipdv_p99_ms": 23782.428669
+      "unaffected_chat_ipdv_p99_ms": 23782.428669,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/newreno",
+      "jitter_log_manifest_sha256": "eb3f6c76ab6a6680a8332411aeca3d51a878c311a2591af05b9d296d178baa18",
+      "receipt_sha256": "78fc3a95e2271cf5be13cb29be10a19b47909e40c7b084a92077c9c3ae38a28a",
+      "unaffected_pose_send_order_ewma_p99_ms": 135.54034770314627,
+      "unaffected_chat_send_order_ewma_p99_ms": 1548.8715986879206
     },
     {
       "lane": "p15-rtt200",
@@ -3915,7 +3975,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 96.791641,
-      "unaffected_chat_ipdv_p99_ms": 98.492739
+      "unaffected_chat_ipdv_p99_ms": 98.492739,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/bbr",
+      "jitter_log_manifest_sha256": "d060d1af72a2c5d2034273c5575f8211c2b2e237c023b1c28ecf341e51d8cbf1",
+      "receipt_sha256": "c84c30a0e79fd575c5595ee3518505f159598f58750dd3153210454eecdf4fda",
+      "unaffected_pose_send_order_ewma_p99_ms": 44.357945063221734,
+      "unaffected_chat_send_order_ewma_p99_ms": 29.115114091796915
     },
     {
       "lane": "p15-rtt200",
@@ -4222,7 +4287,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 294.794882,
-      "unaffected_chat_ipdv_p99_ms": 22289.835637
+      "unaffected_chat_ipdv_p99_ms": 22289.835637,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/iw32",
+      "jitter_log_manifest_sha256": "592d9038cc21fe61d6c9471d5fbbd58b9933173dd22b123bfd6e5ea38b6b0610",
+      "receipt_sha256": "383cd94aacab68ae290e4c45021d5107d762b571c280429f06f6773ea1f0d6fb",
+      "unaffected_pose_send_order_ewma_p99_ms": 109.2654000491954,
+      "unaffected_chat_send_order_ewma_p99_ms": 1463.5029509252624
     },
     {
       "lane": "p15-rtt200",
@@ -4529,7 +4599,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 289.240217,
-      "unaffected_chat_ipdv_p99_ms": 23443.934887
+      "unaffected_chat_ipdv_p99_ms": 23443.934887,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/deadline1rtt",
+      "jitter_log_manifest_sha256": "f635fffe0661d1cc74315a9ba7dfdfd259c0aba4f1ef7cfb3522ee03cbffcb54",
+      "receipt_sha256": "2ac3c46d70f1d602ac8816688e9347c5b735e3b8e4706c57e45ba24e73e28bd5",
+      "unaffected_pose_send_order_ewma_p99_ms": 112.95919891260392,
+      "unaffected_chat_send_order_ewma_p99_ms": 1540.1121067671452
     },
     {
       "lane": "p15-rtt200",
@@ -4836,7 +4911,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 403.093315,
-      "unaffected_chat_ipdv_p99_ms": 23192.421699
+      "unaffected_chat_ipdv_p99_ms": 23192.421699,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/deadline4rtt",
+      "jitter_log_manifest_sha256": "d1046c14fe0c85be16e7b75b12beb4eed74a7f5b8c2be2659e3300004bc66a6e",
+      "receipt_sha256": "99ebbc15b683b69d4f7962d8d6e76297410e12e27706201aeab5560637bf6bf6",
+      "unaffected_pose_send_order_ewma_p99_ms": 144.06818940553964,
+      "unaffected_chat_send_order_ewma_p99_ms": 1504.8881385283898
     },
     {
       "lane": "p15-rtt200",
@@ -5143,7 +5223,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 300.560644,
-      "unaffected_chat_ipdv_p99_ms": 8616.908243
+      "unaffected_chat_ipdv_p99_ms": 8616.908243,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/latest",
+      "jitter_log_manifest_sha256": "7c68f7a12cdba7ea02e4b8ab2ecc1f4726599a5f27a557a33fb23172cdbd93d1",
+      "receipt_sha256": "637863ac15609f0214e1a4c487149dcd594bc73585183c4192b12a4ca4c6cf7e",
+      "unaffected_pose_send_order_ewma_p99_ms": 99.47361158496682,
+      "unaffected_chat_send_order_ewma_p99_ms": 1415.4348920825923
     },
     {
       "lane": "p15-rtt200",
@@ -5450,7 +5535,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 327.499688,
-      "unaffected_chat_ipdv_p99_ms": 316.172782
+      "unaffected_chat_ipdv_p99_ms": 316.172782,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-rtt200-1/chat-stream",
+      "jitter_log_manifest_sha256": "bc52d157fadb74d2c4b96330ffb66038a3ef3124e610230cedbc1f9b5a776fe0",
+      "receipt_sha256": "d123c3215d0f897c7f95c69b456f90c9e0645d5916804f99c9daee4d96e2541a",
+      "unaffected_pose_send_order_ewma_p99_ms": 116.4664715039102,
+      "unaffected_chat_send_order_ewma_p99_ms": 89.68174363613747
     },
     {
       "lane": "p15-slow",
@@ -5909,7 +5999,12 @@
         }
       },
       "unaffected_pose_ipdv_p99_ms": 5.730925,
-      "unaffected_chat_ipdv_p99_ms": 6.13839
+      "unaffected_chat_ipdv_p99_ms": 6.13839,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-slow-1/baseline",
+      "jitter_log_manifest_sha256": "f6ebc7279353acc1282a361af028e9fef5eab32ddc929feb06f7da6db4552cb8",
+      "receipt_sha256": "6f8093961cc3f024c03cd200244bafa29f5bf0c83e4d76d507fd944ac1ef15d4",
+      "unaffected_pose_send_order_ewma_p99_ms": 2.2034272790558496,
+      "unaffected_chat_send_order_ewma_p99_ms": 2.0251123408617064
     },
     {
       "lane": "p15-slow",
@@ -6399,7 +6494,12 @@
         }
       },
       "unaffected_pose_ipdv_p99_ms": 6.060258,
-      "unaffected_chat_ipdv_p99_ms": 9.744506
+      "unaffected_chat_ipdv_p99_ms": 9.744506,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-slow-1/stop-probe",
+      "jitter_log_manifest_sha256": "3b50c039c54037b2ef04f69973abc8806f82e2f9e06daa7decba5e351c84aa90",
+      "receipt_sha256": "4e83f315cce64094a202ba8cc7c1d1c263916a330e4ee591cf74b8060d5e4b0d",
+      "unaffected_pose_send_order_ewma_p99_ms": 1.9587515414891685,
+      "unaffected_chat_send_order_ewma_p99_ms": 3.2105472276606157
     },
     {
       "lane": "p15-random5",
@@ -6636,7 +6736,8 @@
             "drop_full_excluding_rate_and_fragment_full": 0
           }
         }
-      }
+      },
+      "jitter_assessment": "not_assessed_workload_did_not_complete"
     },
     {
       "lane": "p15-random5",
@@ -6920,7 +7021,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 2.549525,
-      "unaffected_chat_ipdv_p99_ms": 502.840394
+      "unaffected_chat_ipdv_p99_ms": 502.840394,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-random5-1/bbr",
+      "jitter_log_manifest_sha256": "e87fbb13ce2fbfb70c9ce6d2efbc80267ae6205b3daf4b6cc18ea5cb296f67b1",
+      "receipt_sha256": "2b7ea7a17addfc1ec4c767a6585b274d195e91b0ae59464e02a00bc31ab9a13c",
+      "unaffected_pose_send_order_ewma_p99_ms": 0.6715550422155072,
+      "unaffected_chat_send_order_ewma_p99_ms": 88.49599020364745
     },
     {
       "lane": "p15-random5",
@@ -7196,7 +7302,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 12.886739,
-      "unaffected_chat_ipdv_p99_ms": 52.694058
+      "unaffected_chat_ipdv_p99_ms": 52.694058,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-random5-1/chat-stream",
+      "jitter_log_manifest_sha256": "09650b9efbd0155e951b800691eb75b9133081b32effbf0cc66e963334e4c05b",
+      "receipt_sha256": "2a3989ede8978bf745a2bc141d8932cb3e9dfd041aec9c62ad1c698a1390d1f7",
+      "unaffected_pose_send_order_ewma_p99_ms": 2.980066409871381,
+      "unaffected_chat_send_order_ewma_p99_ms": 8.507938939292993
     },
     {
       "lane": "p15-burst5",
@@ -7472,7 +7583,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 78.155833,
-      "unaffected_chat_ipdv_p99_ms": 535.752688
+      "unaffected_chat_ipdv_p99_ms": 535.752688,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-burst5-1/baseline",
+      "jitter_log_manifest_sha256": "1ac4e317cebdc3de932565055e4ca7c1e02ba9d673e27ca818b0294ffd963568",
+      "receipt_sha256": "1f9af8f857692e08f7af6e4774ab42f203ad27af9a96dbf7d3fe24ca3738d463",
+      "unaffected_pose_send_order_ewma_p99_ms": 15.339187979499844,
+      "unaffected_chat_send_order_ewma_p99_ms": 180.2359287819281
     },
     {
       "lane": "p15-burst5",
@@ -7779,7 +7895,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 109.19994,
-      "unaffected_chat_ipdv_p99_ms": 794.910992
+      "unaffected_chat_ipdv_p99_ms": 794.910992,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-burst5-1/newreno",
+      "jitter_log_manifest_sha256": "03acad08a3e46d5ae8e5d1e440184b6b0ffe149e2db9b674fe6bca88b8e0f1e2",
+      "receipt_sha256": "5e20e4ca24d096713da3b9d23a1fccb6420e4d9e34a3ad5b00a85a18d2ee9169",
+      "unaffected_pose_send_order_ewma_p99_ms": 28.99838959161656,
+      "unaffected_chat_send_order_ewma_p99_ms": 146.70040869366738
     },
     {
       "lane": "p15-burst5",
@@ -8094,7 +8215,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 6.951779,
-      "unaffected_chat_ipdv_p99_ms": 500.436131
+      "unaffected_chat_ipdv_p99_ms": 500.436131,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-burst5-1/bbr",
+      "jitter_log_manifest_sha256": "35917b772e82124f08f639382af5d2d032a29674d6d6b0b676eed13ac7154be5",
+      "receipt_sha256": "f310f470a5dad12e891c31d625691012b321a0558bf00f1cc59575712da9c87d",
+      "unaffected_pose_send_order_ewma_p99_ms": 1.7093699758617247,
+      "unaffected_chat_send_order_ewma_p99_ms": 107.19675511524369
     },
     {
       "lane": "p15-burst5",
@@ -8401,7 +8527,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 77.531788,
-      "unaffected_chat_ipdv_p99_ms": 1297.852668
+      "unaffected_chat_ipdv_p99_ms": 1297.852668,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-burst5-1/latest",
+      "jitter_log_manifest_sha256": "f33da16572c55de3fc6142e5035eebb7c7b398544d2f0a5ee9f91be593f824ab",
+      "receipt_sha256": "1cc6be2c5ff750f6358870933b3f4d030e7a74ef393bd6bf0d074e543b2d0734",
+      "unaffected_pose_send_order_ewma_p99_ms": 25.167662194756574,
+      "unaffected_chat_send_order_ewma_p99_ms": 233.6055343803429
     },
     {
       "lane": "p15-burst5",
@@ -8708,7 +8839,12 @@
         "dropped_counters": 0
       },
       "unaffected_pose_ipdv_p99_ms": 99.580729,
-      "unaffected_chat_ipdv_p99_ms": 1634.741631
+      "unaffected_chat_ipdv_p99_ms": 1634.741631,
+      "jitter_log_source": "route-b-diagnosis-logs-p15-burst5-1/chat-stream",
+      "jitter_log_manifest_sha256": "a35602c792dbeca6ddb11864332a0bab139433ede315f1ca091eea3ad607e197",
+      "receipt_sha256": "dd56d0515bdf66debacf8c8ee4e028e318bc1932cf4ec46a9bae19e4e47b81ab",
+      "unaffected_pose_send_order_ewma_p99_ms": 15.237492684394363,
+      "unaffected_chat_send_order_ewma_p99_ms": 196.50649175233926
     }
   ],
   "limitations": [
@@ -8719,5 +8855,11 @@
     "QUIC path distributions pool available periodic connection snapshots within a cell, not independent repetitions.",
     "Handoff-blocked fraction uses observed backlogged FIFO intervals divided by summed connection lifetimes.",
     "Repeated chat units are a bounded observation of Core link retries; chat is not resent by the stand-in."
-  ]
+  ],
+  "jitter_reduction": {
+    "order": "sender_sequence_within_directed_channel_stream",
+    "measured_arms": 27,
+    "log_manifest_sha256": "SHA-256 of the sorted JSON player-log basenames and their SHA-256 digests",
+    "method": "Offline reduction of original hosted application logs; non-jitter fields matched the bound cell receipts."
+  }
 }

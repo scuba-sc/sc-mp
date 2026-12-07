@@ -58,7 +58,7 @@ dependency is added.
 `.github/workflows/route-b-baseline.yml` are original GPL-3.0-only qualification
 code for sc-mp. The player uses the existing sc-mp wire encoders and the pinned
 Core development kit. The harness uses Linux namespace, netem and optional
-WireGuard interfaces and the RFC 3550 jitter estimator. It uses synthetic
+WireGuard interfaces and per-stream delay-variation metrics. It uses synthetic
 payloads and no game material.
 
 The paired lab adds original GPL-3.0-only code in
@@ -83,6 +83,12 @@ reduced from exact-revision hosted receipts. Its source artifact hash and
 per-pair receipt hashes are included. The tuned transport and paired
 fixture changes are original GPL-3.0-only code using the same public
 interfaces, with no added dependency or game material.
+
+The Route B receipt regressions in
+`qualification/platform3/community-internet/transport/test_baseline.py` and
+`test_compare_summary.py` in the same directory are original GPL-3.0-only
+tests. The send-order delay-variation figures in the two focused reports
+were reduced again from retained synthetic workload logs.
 
 ## Outside contributions
 

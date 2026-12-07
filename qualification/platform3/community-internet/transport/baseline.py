@@ -340,8 +340,8 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
                     core_stats[player] = dict(zip(fields, map(int, words[1:]), strict=True))
     if len(core_stats) != len(players) or not tx or not rx:
         raise RuntimeError("incomplete client receipts")
-    # Latency/J pairs are per ordered (source, destination, channel) stream. Cohorts
-    # separate traffic involving the slow-link position from all other traffic.
+    # Delay variation follows sender sequence within each directed channel stream.
+    # Cohorts separate traffic involving the slow-link position.
     streams = defaultdict(list)
     attempted = Counter()
     for (channel, seq, sender), (at, _size, status) in tx.items():
@@ -357,7 +357,7 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
         if key not in tx:
             raise RuntimeError("delivery without matching application send")
         sent, size, status = tx[key]
-        channel, _seq, sender = key
+        channel, seq, sender = key
         seen = set()
         for dest, at, received_size in deliveries:
             if at < sent or dest == sender or received_size != size or status != "ok" or dest in seen:
@@ -367,7 +367,7 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
                 rejected[f"{channel}_after_drain"] += 1
                 continue
             window = min(5, 6 * (sent - start) // (stop - start))
-            streams[channel, sender, dest].append((at, at - sent, window))
+            streams[channel, sender, dest].append((seq, at - sent, window))
     def summarize(cohort, channel):
         latency, differences, jitter = [], [], []
         lat_windows = [[] for _ in range(6)]
@@ -385,7 +385,7 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
                 previous = None
                 estimate = 0.0
                 stream = sorted(streams[channel, sender, dest])
-                for _at, transit, window in stream:
+                for _seq, transit, window in stream:
                     latency.append(transit)
                     lat_windows[window].append(transit)
                     if previous is not None:
@@ -396,7 +396,8 @@ def summarize_load(output, players, start, stop, recovered, mode, slow_peer, act
                 if len(stream) > 1:
                     jitter.append(estimate)
         return {"delivery_ms": distribution(latency, 1e6), "delivery_time_slices_ms": [distribution(x, 1e6) for x in lat_windows],
-                "rfc3550_final_stream_jitter_ms": distribution(jitter, 1e6), "ipdv_abs_ms": distribution(differences, 1e6),
+                "send_order_ewma_stream_jitter_ms": distribution(jitter, 1e6),
+                "ipdv_abs_ms": distribution(differences, 1e6),
                 "deliveries": len(latency), "queued_recipient_copies": n_queued, "offered_recipient_copies": n_offered,
                 "unconfirmed_queued_copies": n_queued - len(latency),
                 "delivery_ratio": len(latency) / n_offered if n_offered else None,

@@ -19,7 +19,9 @@
   "full_matrix": "not_run_focused_gate_failed",
   "notes": [
     "Per-process counter snapshots and raw paired outputs remain in the hosted artifacts.",
-    "Metrics are one matched pair per cell; the published prior matrix is not their paired control."
+    "Metrics are one matched pair per cell; the published prior matrix is not their paired control.",
+    "One observation per cell, with direct always first. Not a repeated or counterbalanced A/B.",
+    "Historical forwarding counter rows predate terminal tags, so this receipt does not satisfy the revised counter-coverage gate."
   ],
   "cells": [
     {
@@ -94,7 +96,6 @@
           "from_slow_chat_p90_ms": 2.285508,
           "from_slow_chat_p99.9_ms": 2.303093,
           "from_slow_chat_p99_ms": 2.303093,
-          "from_slow_chat_rfc3550_stream_p99_ms": 0.017210823488781116,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 1.030573,
           "from_slow_pose_deliveries": 480,
@@ -105,7 +106,6 @@
           "from_slow_pose_p90_ms": 2.249284,
           "from_slow_pose_p99.9_ms": 3.641036,
           "from_slow_pose_p99_ms": 2.33264,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.05635995985167229,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "join_max_ms": 176.506227,
           "join_p50_ms": 174.423901,
@@ -119,7 +119,6 @@
           "other_to_other_chat_p90_ms": 2.287508,
           "other_to_other_chat_p99.9_ms": 2.298915,
           "other_to_other_chat_p99_ms": 2.298915,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 0.01736010145811892,
           "other_to_other_chat_slice_1_p99_ms": 2.287508,
           "other_to_other_chat_slice_2_p99_ms": 2.298915,
           "other_to_other_chat_slice_3_p99_ms": 2.248845,
@@ -136,7 +135,6 @@
           "other_to_other_pose_p90_ms": 2.256133,
           "other_to_other_pose_p99.9_ms": 2.440026,
           "other_to_other_pose_p99_ms": 2.303565,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.04796267724715085,
           "other_to_other_pose_slice_1_p99_ms": 2.282274,
           "other_to_other_pose_slice_2_p99_ms": 2.334384,
           "other_to_other_pose_slice_3_p99_ms": 2.284173,
@@ -158,7 +156,6 @@
           "to_slow_chat_p90_ms": 2.231589,
           "to_slow_chat_p99.9_ms": 2.250121,
           "to_slow_chat_p99_ms": 2.250121,
-          "to_slow_chat_rfc3550_stream_p99_ms": 0.016600411449553112,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 0.54627,
           "to_slow_pose_deliveries": 480,
@@ -169,18 +166,25 @@
           "to_slow_pose_p90_ms": 2.233615,
           "to_slow_pose_p99.9_ms": 2.688396,
           "to_slow_pose_p99_ms": 2.29526,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.053623637926962016,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 0,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.04796267724715085,
+          "other_to_other_chat_send_order_ewma_p99_ms": 0.01736010145811892,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.053623637926962016,
+          "to_slow_chat_send_order_ewma_p99_ms": 0.016600411449553112,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.05635995985167229,
+          "from_slow_chat_send_order_ewma_p99_ms": 0.017210823488781116
         },
         "exit_codes": {
           "p1": 0,
           "p2": 0,
           "p3": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-0-1/p3-clean-1/direct",
+        "jitter_log_manifest_sha256": "990c82cef80b26aef57005a9cf6be1173aec2f1fd36f2b695e7f70841b5f29d8"
       },
       "candidate": {
         "status": "measured",
@@ -196,7 +200,6 @@
           "from_slow_chat_p90_ms": 2.898298,
           "from_slow_chat_p99.9_ms": 3.2938,
           "from_slow_chat_p99_ms": 3.2938,
-          "from_slow_chat_rfc3550_stream_p99_ms": 0.07568464731639515,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 1.17366,
           "from_slow_pose_deliveries": 480,
@@ -207,7 +210,6 @@
           "from_slow_pose_p90_ms": 2.657105,
           "from_slow_pose_p99.9_ms": 3.663623,
           "from_slow_pose_p99_ms": 3.211222,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.23473001477651093,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -247,7 +249,6 @@
           "other_to_other_chat_p90_ms": 2.713699,
           "other_to_other_chat_p99.9_ms": 2.742306,
           "other_to_other_chat_p99_ms": 2.742306,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 0.029886214127622945,
           "other_to_other_chat_slice_1_p99_ms": 2.716326,
           "other_to_other_chat_slice_2_p99_ms": 2.742306,
           "other_to_other_chat_slice_3_p99_ms": 2.713699,
@@ -264,7 +265,6 @@
           "other_to_other_pose_p90_ms": 2.722429,
           "other_to_other_pose_p99.9_ms": 6.151077,
           "other_to_other_pose_p99_ms": 4.757605,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.07665170450195952,
           "other_to_other_pose_slice_1_p99_ms": 4.889283,
           "other_to_other_pose_slice_2_p99_ms": 5.352019,
           "other_to_other_pose_slice_3_p99_ms": 6.151077,
@@ -286,7 +286,6 @@
           "to_slow_chat_p90_ms": 2.751655,
           "to_slow_chat_p99.9_ms": 2.826978,
           "to_slow_chat_p99_ms": 2.826978,
-          "to_slow_chat_rfc3550_stream_p99_ms": 0.03731557015097463,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 2.55595,
           "to_slow_pose_deliveries": 480,
@@ -297,11 +296,16 @@
           "to_slow_pose_p90_ms": 2.740403,
           "to_slow_pose_p99.9_ms": 5.500265,
           "to_slow_pose_p99_ms": 4.775713,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.06879485501043986,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2304,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.07665170450195952,
+          "other_to_other_chat_send_order_ewma_p99_ms": 0.029886214127622945,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.06879485501043986,
+          "to_slow_chat_send_order_ewma_p99_ms": 0.03731557015097463,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.23473001477651093,
+          "from_slow_chat_send_order_ewma_p99_ms": 0.07568464731639515
         },
         "exit_codes": {
           "gateway": 0,
@@ -362,7 +366,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-0-1/p3-clean-1/candidate",
+        "jitter_log_manifest_sha256": "5689a9542919b4c8ef503378fa09a15702651a2c506073718c890f2a7221b6a1"
       }
     },
     {
@@ -437,7 +443,6 @@
           "from_slow_chat_p90_ms": 227.73349,
           "from_slow_chat_p99.9_ms": 266.74048,
           "from_slow_chat_p99_ms": 266.74048,
-          "from_slow_chat_rfc3550_stream_p99_ms": 16.25223387394242,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 99.048186,
           "from_slow_pose_deliveries": 478,
@@ -448,7 +453,6 @@
           "from_slow_pose_p90_ms": 239.66187,
           "from_slow_pose_p99.9_ms": 279.931099,
           "from_slow_pose_p99_ms": 266.511015,
-          "from_slow_pose_rfc3550_stream_p99_ms": 34.19612808371834,
           "from_slow_pose_unconfirmed_queued_copies": 2,
           "join_max_ms": 1334.179384,
           "join_p50_ms": 1204.143289,
@@ -462,7 +466,6 @@
           "other_to_other_chat_p90_ms": 259.648341,
           "other_to_other_chat_p99.9_ms": 269.38762,
           "other_to_other_chat_p99_ms": 269.38762,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 21.92306695648657,
           "other_to_other_chat_slice_1_p99_ms": 269.38762,
           "other_to_other_chat_slice_2_p99_ms": 228.064203,
           "other_to_other_chat_slice_3_p99_ms": 230.087661,
@@ -479,7 +482,6 @@
           "other_to_other_pose_p90_ms": 237.211033,
           "other_to_other_pose_p99.9_ms": 285.609558,
           "other_to_other_pose_p99_ms": 262.130758,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 33.69876699552706,
           "other_to_other_pose_slice_1_p99_ms": 267.666256,
           "other_to_other_pose_slice_2_p99_ms": 261.804341,
           "other_to_other_pose_slice_3_p99_ms": 270.840164,
@@ -501,7 +503,6 @@
           "to_slow_chat_p90_ms": 259.618318,
           "to_slow_chat_p99.9_ms": 269.160564,
           "to_slow_chat_p99_ms": 269.160564,
-          "to_slow_chat_rfc3550_stream_p99_ms": 19.994310696126536,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 99.338787,
           "to_slow_pose_deliveries": 475,
@@ -512,18 +513,25 @@
           "to_slow_pose_p90_ms": 237.92204,
           "to_slow_pose_p99.9_ms": 287.946512,
           "to_slow_pose_p99_ms": 275.037194,
-          "to_slow_pose_rfc3550_stream_p99_ms": 33.63868399135365,
           "to_slow_pose_unconfirmed_queued_copies": 5,
           "udp_drops": 0,
           "udp_max_rx_bytes": 0,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 33.69876699552706,
+          "other_to_other_chat_send_order_ewma_p99_ms": 21.92306695648657,
+          "to_slow_pose_send_order_ewma_p99_ms": 33.63868399135365,
+          "to_slow_chat_send_order_ewma_p99_ms": 19.994310696126536,
+          "from_slow_pose_send_order_ewma_p99_ms": 34.19612808371834,
+          "from_slow_chat_send_order_ewma_p99_ms": 16.25223387394242
         },
         "exit_codes": {
           "p1": 0,
           "p2": 0,
           "p3": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-0-1/p3-rtt200-1/direct",
+        "jitter_log_manifest_sha256": "56d890933eeb98ff94b31c45427c6087cf3924eb5cd54357b82ce2977bcb43c6"
       },
       "candidate": {
         "status": "measured",
@@ -539,7 +547,6 @@
           "from_slow_chat_p90_ms": 257.259217,
           "from_slow_chat_p99.9_ms": 263.02824,
           "from_slow_chat_p99_ms": 263.02824,
-          "from_slow_chat_rfc3550_stream_p99_ms": 15.827529021825658,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 94.67702,
           "from_slow_pose_deliveries": 475,
@@ -550,7 +557,6 @@
           "from_slow_pose_p90_ms": 239.048446,
           "from_slow_pose_p99.9_ms": 283.725642,
           "from_slow_pose_p99_ms": 266.156449,
-          "from_slow_pose_rfc3550_stream_p99_ms": 39.208715940845536,
           "from_slow_pose_unconfirmed_queued_copies": 5,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -590,7 +596,6 @@
           "other_to_other_chat_p90_ms": 226.668316,
           "other_to_other_chat_p99.9_ms": 240.059148,
           "other_to_other_chat_p99_ms": 240.059148,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 22.481657433319757,
           "other_to_other_chat_slice_1_p99_ms": 231.102049,
           "other_to_other_chat_slice_2_p99_ms": 224.976648,
           "other_to_other_chat_slice_3_p99_ms": 222.901971,
@@ -607,7 +612,6 @@
           "other_to_other_pose_p90_ms": 241.21046,
           "other_to_other_pose_p99.9_ms": 286.674595,
           "other_to_other_pose_p99_ms": 270.633501,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 33.92846084025602,
           "other_to_other_pose_slice_1_p99_ms": 272.000227,
           "other_to_other_pose_slice_2_p99_ms": 258.18443,
           "other_to_other_pose_slice_3_p99_ms": 274.726857,
@@ -629,7 +633,6 @@
           "to_slow_chat_p90_ms": 219.827168,
           "to_slow_chat_p99.9_ms": 241.699927,
           "to_slow_chat_p99_ms": 241.699927,
-          "to_slow_chat_rfc3550_stream_p99_ms": 16.319289265413406,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 96.99746,
           "to_slow_pose_deliveries": 476,
@@ -640,11 +643,16 @@
           "to_slow_pose_p90_ms": 238.337604,
           "to_slow_pose_p99.9_ms": 300.146193,
           "to_slow_pose_p99_ms": 271.143738,
-          "to_slow_pose_rfc3550_stream_p99_ms": 26.027183966454395,
           "to_slow_pose_unconfirmed_queued_copies": 4,
           "udp_drops": 0,
           "udp_max_rx_bytes": 0,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 33.92846084025602,
+          "other_to_other_chat_send_order_ewma_p99_ms": 22.481657433319757,
+          "to_slow_pose_send_order_ewma_p99_ms": 26.027183966454395,
+          "to_slow_chat_send_order_ewma_p99_ms": 16.319289265413406,
+          "from_slow_pose_send_order_ewma_p99_ms": 39.208715940845536,
+          "from_slow_chat_send_order_ewma_p99_ms": 15.827529021825658
         },
         "exit_codes": {
           "gateway": 0,
@@ -705,7 +713,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-0-1/p3-rtt200-1/candidate",
+        "jitter_log_manifest_sha256": "2f706f5406b4d65a2e27f02255473dafb448560f2a7254a94fad67036e0c2cd6"
       }
     },
     {
@@ -756,7 +766,6 @@
           "from_slow_chat_p90_ms": 203.730394,
           "from_slow_chat_p99.9_ms": 406.871166,
           "from_slow_chat_p99_ms": 406.871166,
-          "from_slow_chat_rfc3550_stream_p99_ms": 60.61207562891629,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 0.094063,
           "from_slow_pose_deliveries": 437,
@@ -767,7 +776,6 @@
           "from_slow_pose_p90_ms": 2.204272,
           "from_slow_pose_p99.9_ms": 2.342414,
           "from_slow_pose_p99_ms": 2.26764,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.03282204439021797,
           "from_slow_pose_unconfirmed_queued_copies": 43,
           "join_max_ms": 375.019539,
           "join_p50_ms": 172.836029,
@@ -781,7 +789,6 @@
           "other_to_other_chat_p90_ms": 2.256447,
           "other_to_other_chat_p99.9_ms": 202.287789,
           "other_to_other_chat_p99_ms": 202.287789,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 19.977930964280517,
           "other_to_other_chat_slice_1_p99_ms": 2.264217,
           "other_to_other_chat_slice_2_p99_ms": 2.225846,
           "other_to_other_chat_slice_3_p99_ms": 2.256447,
@@ -798,7 +805,6 @@
           "other_to_other_pose_p90_ms": 2.219537,
           "other_to_other_pose_p99.9_ms": 2.570969,
           "other_to_other_pose_p99_ms": 2.273907,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.09043052997385799,
           "other_to_other_pose_slice_1_p99_ms": 2.226156,
           "other_to_other_pose_slice_2_p99_ms": 2.256192,
           "other_to_other_pose_slice_3_p99_ms": 2.264703,
@@ -820,7 +826,6 @@
           "to_slow_chat_p90_ms": 106.00591,
           "to_slow_chat_p99.9_ms": 206.412473,
           "to_slow_chat_p99_ms": 206.412473,
-          "to_slow_chat_rfc3550_stream_p99_ms": 33.789336832406725,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 1.94018,
           "to_slow_pose_deliveries": 421,
@@ -831,18 +836,25 @@
           "to_slow_pose_p90_ms": 2.236375,
           "to_slow_pose_p99.9_ms": 2.591709,
           "to_slow_pose_p99_ms": 2.276728,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.10049616002329909,
           "to_slow_pose_unconfirmed_queued_copies": 59,
           "udp_drops": 0,
           "udp_max_rx_bytes": 0,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.09043052997385799,
+          "other_to_other_chat_send_order_ewma_p99_ms": 19.977930964280517,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.10049616002329909,
+          "to_slow_chat_send_order_ewma_p99_ms": 33.789336832406725,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.03282204439021797,
+          "from_slow_chat_send_order_ewma_p99_ms": 60.61207562891629
         },
         "exit_codes": {
           "p1": 0,
           "p2": 0,
           "p3": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-0-1/p3-burst5-1/direct",
+        "jitter_log_manifest_sha256": "f106c4d6133f0550416053db84d460efa0aa58bceab12a7a479df6242fd6e58e"
       },
       "candidate": {
         "status": "measured",
@@ -858,7 +870,6 @@
           "from_slow_chat_p90_ms": 2.702734,
           "from_slow_chat_p99.9_ms": 205.881803,
           "from_slow_chat_p99_ms": 205.881803,
-          "from_slow_chat_rfc3550_stream_p99_ms": 14.726769484935804,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 1.176703,
           "from_slow_pose_deliveries": 445,
@@ -869,7 +880,6 @@
           "from_slow_pose_p90_ms": 2.597002,
           "from_slow_pose_p99.9_ms": 4.477466,
           "from_slow_pose_p99_ms": 3.477508,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.07446873138975041,
           "from_slow_pose_unconfirmed_queued_copies": 35,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -909,7 +919,6 @@
           "other_to_other_chat_p90_ms": 2.749229,
           "other_to_other_chat_p99.9_ms": 2.757501,
           "other_to_other_chat_p99_ms": 2.757501,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 0.07808602153297438,
           "other_to_other_chat_slice_1_p99_ms": 2.713462,
           "other_to_other_chat_slice_2_p99_ms": 2.725526,
           "other_to_other_chat_slice_3_p99_ms": 2.689928,
@@ -926,7 +935,6 @@
           "other_to_other_pose_p90_ms": 2.809864,
           "other_to_other_pose_p99.9_ms": 7.341705,
           "other_to_other_pose_p99_ms": 5.507924,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.616322367033777,
           "other_to_other_pose_slice_1_p99_ms": 7.341705,
           "other_to_other_pose_slice_2_p99_ms": 4.715178,
           "other_to_other_pose_slice_3_p99_ms": 5.349043,
@@ -948,7 +956,6 @@
           "to_slow_chat_p90_ms": 2.688777,
           "to_slow_chat_p99.9_ms": 206.17591,
           "to_slow_chat_p99_ms": 206.17591,
-          "to_slow_chat_rfc3550_stream_p99_ms": 17.923941452111862,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 3.259359,
           "to_slow_pose_deliveries": 444,
@@ -959,11 +966,16 @@
           "to_slow_pose_p90_ms": 2.739218,
           "to_slow_pose_p99.9_ms": 6.301467,
           "to_slow_pose_p99_ms": 5.646132,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.5664153450401977,
           "to_slow_pose_unconfirmed_queued_copies": 36,
           "udp_drops": 0,
           "udp_max_rx_bytes": 960,
-          "udp_max_tx_bytes": 960
+          "udp_max_tx_bytes": 960,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.616322367033777,
+          "other_to_other_chat_send_order_ewma_p99_ms": 0.07808602153297438,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.5664153450401977,
+          "to_slow_chat_send_order_ewma_p99_ms": 17.923941452111862,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.07446873138975041,
+          "from_slow_chat_send_order_ewma_p99_ms": 14.726769484935804
         },
         "exit_codes": {
           "gateway": 0,
@@ -1024,7 +1036,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-0-1/p3-burst5-1/candidate",
+        "jitter_log_manifest_sha256": "176282329e97cb57eebbea16e3b6f4f0ceeb5b0ca3d3bc6968f3d4552df33ff5"
       }
     },
     {
@@ -1118,7 +1132,6 @@
           "from_slow_chat_p90_ms": 2.310266,
           "from_slow_chat_p99.9_ms": 2.599601,
           "from_slow_chat_p99_ms": 2.583857,
-          "from_slow_chat_rfc3550_stream_p99_ms": 0.20551504954123695,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 0.77507,
           "from_slow_pose_deliveries": 3360,
@@ -1129,7 +1142,6 @@
           "from_slow_pose_p90_ms": 2.230443,
           "from_slow_pose_p99.9_ms": 3.623282,
           "from_slow_pose_p99_ms": 2.917107,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.05231979502919067,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "join_max_ms": 465.583015,
           "join_p50_ms": 441.139065,
@@ -1143,7 +1155,6 @@
           "other_to_other_chat_p90_ms": 2.300454,
           "other_to_other_chat_p99.9_ms": 3.950746,
           "other_to_other_chat_p99_ms": 3.173147,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 0.6390375315098169,
           "other_to_other_chat_slice_1_p99_ms": 3.850997,
           "other_to_other_chat_slice_2_p99_ms": 2.728322,
           "other_to_other_chat_slice_3_p99_ms": 2.565044,
@@ -1160,7 +1171,6 @@
           "other_to_other_pose_p90_ms": 2.217905,
           "other_to_other_pose_p99.9_ms": 3.519588,
           "other_to_other_pose_p99_ms": 2.83659,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.31234482828506993,
           "other_to_other_pose_slice_1_p99_ms": 2.437898,
           "other_to_other_pose_slice_2_p99_ms": 2.26879,
           "other_to_other_pose_slice_3_p99_ms": 2.359055,
@@ -1182,7 +1192,6 @@
           "to_slow_chat_p90_ms": 2.359876,
           "to_slow_chat_p99.9_ms": 4.459938,
           "to_slow_chat_p99_ms": 3.739595,
-          "to_slow_chat_rfc3550_stream_p99_ms": 0.6812350644196374,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 1.862916,
           "to_slow_pose_deliveries": 3360,
@@ -1193,11 +1202,16 @@
           "to_slow_pose_p90_ms": 2.255101,
           "to_slow_pose_p99.9_ms": 3.690319,
           "to_slow_pose_p99_ms": 3.178487,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.31743864253422754,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 18240,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.31234482828506993,
+          "other_to_other_chat_send_order_ewma_p99_ms": 0.6390375315098169,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.31743864253422754,
+          "to_slow_chat_send_order_ewma_p99_ms": 0.6812350644196374,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.05231979502919067,
+          "from_slow_chat_send_order_ewma_p99_ms": 0.20551504954123695
         },
         "exit_codes": {
           "p1": 0,
@@ -1216,7 +1230,9 @@
           "p8": 0,
           "p9": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-1-1/p15-clean-1/direct",
+        "jitter_log_manifest_sha256": "2a076ba3de80eafd781588c0bd82070033d450456df7c0899a45fceba0d2d62b"
       },
       "candidate": {
         "status": "measured",
@@ -1232,7 +1248,6 @@
           "from_slow_chat_p90_ms": 4.023865,
           "from_slow_chat_p99.9_ms": 6.108619,
           "from_slow_chat_p99_ms": 6.092445,
-          "from_slow_chat_rfc3550_stream_p99_ms": 0.8227673412700086,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 1.729848,
           "from_slow_pose_deliveries": 3360,
@@ -1243,7 +1258,6 @@
           "from_slow_pose_p90_ms": 2.53661,
           "from_slow_pose_p99.9_ms": 4.518796,
           "from_slow_pose_p99_ms": 3.981037,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.3821718615295502,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -1283,7 +1297,6 @@
           "other_to_other_chat_p90_ms": 2.675623,
           "other_to_other_chat_p99.9_ms": 4.842446,
           "other_to_other_chat_p99_ms": 3.92088,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 0.672815469359578,
           "other_to_other_chat_slice_1_p99_ms": 3.084861,
           "other_to_other_chat_slice_2_p99_ms": 2.843033,
           "other_to_other_chat_slice_3_p99_ms": 4.309337,
@@ -1300,7 +1313,6 @@
           "other_to_other_pose_p90_ms": 2.579019,
           "other_to_other_pose_p99.9_ms": 6.893238,
           "other_to_other_pose_p99_ms": 4.657768,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.9950479623638582,
           "other_to_other_pose_slice_1_p99_ms": 4.761795,
           "other_to_other_pose_slice_2_p99_ms": 5.157076,
           "other_to_other_pose_slice_3_p99_ms": 4.881384,
@@ -1322,7 +1334,6 @@
           "to_slow_chat_p90_ms": 2.754868,
           "to_slow_chat_p99.9_ms": 4.318016,
           "to_slow_chat_p99_ms": 4.305457,
-          "to_slow_chat_rfc3550_stream_p99_ms": 0.6274038831859137,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 3.101451,
           "to_slow_pose_deliveries": 3360,
@@ -1333,11 +1344,16 @@
           "to_slow_pose_p90_ms": 2.611412,
           "to_slow_pose_p99.9_ms": 7.457847,
           "to_slow_pose_p99_ms": 4.688244,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.9942482553389606,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 10560,
-          "udp_max_tx_bytes": 2304
+          "udp_max_tx_bytes": 2304,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.9950479623638582,
+          "other_to_other_chat_send_order_ewma_p99_ms": 0.672815469359578,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.9942482553389606,
+          "to_slow_chat_send_order_ewma_p99_ms": 0.6274038831859137,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.3821718615295502,
+          "from_slow_chat_send_order_ewma_p99_ms": 0.8227673412700086
         },
         "exit_codes": {
           "gateway": 0,
@@ -1566,7 +1582,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-1-1/p15-clean-1/candidate",
+        "jitter_log_manifest_sha256": "051196fc4294a4248981773d01bcd995e548aeec484fecb40223c9004d8e7bad"
       }
     },
     {
@@ -1641,7 +1659,6 @@
           "from_slow_chat_p90_ms": 93.917916,
           "from_slow_chat_p99.9_ms": 108.902011,
           "from_slow_chat_p99_ms": 104.708957,
-          "from_slow_chat_rfc3550_stream_p99_ms": 9.443353610364325,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 41.855254,
           "from_slow_pose_deliveries": 3360,
@@ -1652,7 +1669,6 @@
           "from_slow_pose_p90_ms": 96.647525,
           "from_slow_pose_p99.9_ms": 115.631118,
           "from_slow_pose_p99_ms": 107.82579,
-          "from_slow_pose_rfc3550_stream_p99_ms": 15.715278573564056,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "join_max_ms": 1407.834725,
           "join_p50_ms": 996.9448,
@@ -1666,7 +1682,6 @@
           "other_to_other_chat_p90_ms": 95.605322,
           "other_to_other_chat_p99.9_ms": 113.160521,
           "other_to_other_chat_p99_ms": 105.457444,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 10.721563973661258,
           "other_to_other_chat_slice_1_p99_ms": 107.495674,
           "other_to_other_chat_slice_2_p99_ms": 104.151073,
           "other_to_other_chat_slice_3_p99_ms": 105.550035,
@@ -1683,7 +1698,6 @@
           "other_to_other_pose_p90_ms": 96.497459,
           "other_to_other_pose_p99.9_ms": 115.711735,
           "other_to_other_pose_p99_ms": 108.100635,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 17.503673695791317,
           "other_to_other_pose_slice_1_p99_ms": 107.862302,
           "other_to_other_pose_slice_2_p99_ms": 109.038051,
           "other_to_other_pose_slice_3_p99_ms": 109.508607,
@@ -1705,7 +1719,6 @@
           "to_slow_chat_p90_ms": 95.079011,
           "to_slow_chat_p99.9_ms": 109.583858,
           "to_slow_chat_p99_ms": 105.930006,
-          "to_slow_chat_rfc3550_stream_p99_ms": 9.221525648089234,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 41.292991,
           "to_slow_pose_deliveries": 3360,
@@ -1716,11 +1729,16 @@
           "to_slow_pose_p90_ms": 96.298024,
           "to_slow_pose_p99.9_ms": 114.900109,
           "to_slow_pose_p99_ms": 109.13476,
-          "to_slow_pose_rfc3550_stream_p99_ms": 16.230798681907093,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 960,
-          "udp_max_tx_bytes": 960
+          "udp_max_tx_bytes": 960,
+          "other_to_other_pose_send_order_ewma_p99_ms": 17.503673695791317,
+          "other_to_other_chat_send_order_ewma_p99_ms": 10.721563973661258,
+          "to_slow_pose_send_order_ewma_p99_ms": 16.230798681907093,
+          "to_slow_chat_send_order_ewma_p99_ms": 9.221525648089234,
+          "from_slow_pose_send_order_ewma_p99_ms": 15.715278573564056,
+          "from_slow_chat_send_order_ewma_p99_ms": 9.443353610364325
         },
         "exit_codes": {
           "p1": 0,
@@ -1739,7 +1757,9 @@
           "p8": 0,
           "p9": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-2-1/p15-rtt80-1/direct",
+        "jitter_log_manifest_sha256": "99942a734966bb5d19cf4756f4da6f928054d38870fff497d14ffdca5ed8b4a9"
       },
       "candidate": {
         "status": "measured",
@@ -1755,7 +1775,6 @@
           "from_slow_chat_p90_ms": 96.965298,
           "from_slow_chat_p99.9_ms": 109.524766,
           "from_slow_chat_p99_ms": 109.487145,
-          "from_slow_chat_rfc3550_stream_p99_ms": 8.276636976620814,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 41.75384,
           "from_slow_pose_deliveries": 3360,
@@ -1766,7 +1785,6 @@
           "from_slow_pose_p90_ms": 96.694297,
           "from_slow_pose_p99.9_ms": 116.300243,
           "from_slow_pose_p99_ms": 108.300997,
-          "from_slow_pose_rfc3550_stream_p99_ms": 15.161288028143161,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -1806,7 +1824,6 @@
           "other_to_other_chat_p90_ms": 95.915597,
           "other_to_other_chat_p99.9_ms": 117.63178,
           "other_to_other_chat_p99_ms": 107.933028,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 12.39354317432822,
           "other_to_other_chat_slice_1_p99_ms": 110.970292,
           "other_to_other_chat_slice_2_p99_ms": 106.409631,
           "other_to_other_chat_slice_3_p99_ms": 105.214609,
@@ -1823,7 +1840,6 @@
           "other_to_other_pose_p90_ms": 96.521697,
           "other_to_other_pose_p99.9_ms": 115.75553,
           "other_to_other_pose_p99_ms": 108.048961,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 19.199839776188117,
           "other_to_other_pose_slice_1_p99_ms": 108.014824,
           "other_to_other_pose_slice_2_p99_ms": 108.179627,
           "other_to_other_pose_slice_3_p99_ms": 108.906711,
@@ -1845,7 +1861,6 @@
           "to_slow_chat_p90_ms": 95.657614,
           "to_slow_chat_p99.9_ms": 113.191109,
           "to_slow_chat_p99_ms": 110.910014,
-          "to_slow_chat_rfc3550_stream_p99_ms": 11.054681240700601,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 41.763333,
           "to_slow_pose_deliveries": 3360,
@@ -1856,11 +1871,16 @@
           "to_slow_pose_p90_ms": 96.540574,
           "to_slow_pose_p99.9_ms": 117.561009,
           "to_slow_pose_p99_ms": 109.534384,
-          "to_slow_pose_rfc3550_stream_p99_ms": 16.739900474136743,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2304,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 19.199839776188117,
+          "other_to_other_chat_send_order_ewma_p99_ms": 12.39354317432822,
+          "to_slow_pose_send_order_ewma_p99_ms": 16.739900474136743,
+          "to_slow_chat_send_order_ewma_p99_ms": 11.054681240700601,
+          "from_slow_pose_send_order_ewma_p99_ms": 15.161288028143161,
+          "from_slow_chat_send_order_ewma_p99_ms": 8.276636976620814
         },
         "exit_codes": {
           "gateway": 0,
@@ -2089,7 +2109,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-2-1/p15-rtt80-1/candidate",
+        "jitter_log_manifest_sha256": "38d3fe8d32e7cf922b0bf2a58ca7da077f56c8e1fbb26b1b095dfe565638e777"
       }
     },
     {
@@ -2166,7 +2188,6 @@
           "from_slow_chat_p90_ms": 240.352064,
           "from_slow_chat_p99.9_ms": 263.134799,
           "from_slow_chat_p99_ms": 261.319257,
-          "from_slow_chat_rfc3550_stream_p99_ms": 30.189413208201525,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 99.345299,
           "from_slow_pose_deliveries": 3337,
@@ -2177,7 +2198,6 @@
           "from_slow_pose_p90_ms": 240.324713,
           "from_slow_pose_p99.9_ms": 296.580579,
           "from_slow_pose_p99_ms": 268.140628,
-          "from_slow_pose_rfc3550_stream_p99_ms": 35.5682707782914,
           "from_slow_pose_unconfirmed_queued_copies": 23,
           "join_max_ms": 2660.127675,
           "join_p50_ms": 1391.856946,
@@ -2191,7 +2211,6 @@
           "other_to_other_chat_p90_ms": 239.677071,
           "other_to_other_chat_p99.9_ms": 293.031318,
           "other_to_other_chat_p99_ms": 272.102144,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 29.18790769931093,
           "other_to_other_chat_slice_1_p99_ms": 273.984845,
           "other_to_other_chat_slice_2_p99_ms": 253.880174,
           "other_to_other_chat_slice_3_p99_ms": 272.836053,
@@ -2208,7 +2227,6 @@
           "other_to_other_pose_p90_ms": 236.761077,
           "other_to_other_pose_p99.9_ms": 285.324527,
           "other_to_other_pose_p99_ms": 264.666029,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 43.09793530374668,
           "other_to_other_pose_slice_1_p99_ms": 266.468963,
           "other_to_other_pose_slice_2_p99_ms": 264.501302,
           "other_to_other_pose_slice_3_p99_ms": 262.844692,
@@ -2230,7 +2248,6 @@
           "to_slow_chat_p90_ms": 236.712886,
           "to_slow_chat_p99.9_ms": 263.590121,
           "to_slow_chat_p99_ms": 262.46556,
-          "to_slow_chat_rfc3550_stream_p99_ms": 21.16947430498925,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 94.409735,
           "to_slow_pose_deliveries": 3347,
@@ -2241,11 +2258,16 @@
           "to_slow_pose_p90_ms": 238.20392,
           "to_slow_pose_p99.9_ms": 281.704566,
           "to_slow_pose_p99_ms": 266.059353,
-          "to_slow_pose_rfc3550_stream_p99_ms": 40.26630549317246,
           "to_slow_pose_unconfirmed_queued_copies": 13,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2304,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 43.09793530374668,
+          "other_to_other_chat_send_order_ewma_p99_ms": 29.18790769931093,
+          "to_slow_pose_send_order_ewma_p99_ms": 40.26630549317246,
+          "to_slow_chat_send_order_ewma_p99_ms": 21.16947430498925,
+          "from_slow_pose_send_order_ewma_p99_ms": 35.5682707782914,
+          "from_slow_chat_send_order_ewma_p99_ms": 30.189413208201525
         },
         "exit_codes": {
           "p1": 0,
@@ -2264,7 +2286,9 @@
           "p8": 0,
           "p9": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-3-1/p15-rtt200-1/direct",
+        "jitter_log_manifest_sha256": "73323770e7f0a1d8a0f4b5e952cc8e5e4645a85600931ca52336f48645410f51"
       },
       "candidate": {
         "status": "measured",
@@ -2280,7 +2304,6 @@
           "from_slow_chat_p90_ms": 231.430286,
           "from_slow_chat_p99.9_ms": 261.600619,
           "from_slow_chat_p99_ms": 256.75025,
-          "from_slow_chat_rfc3550_stream_p99_ms": 24.73615767726238,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 95.139919,
           "from_slow_pose_deliveries": 3337,
@@ -2291,7 +2314,6 @@
           "from_slow_pose_p90_ms": 238.28095,
           "from_slow_pose_p99.9_ms": 290.042929,
           "from_slow_pose_p99_ms": 267.752439,
-          "from_slow_pose_rfc3550_stream_p99_ms": 36.03582440624215,
           "from_slow_pose_unconfirmed_queued_copies": 23,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -2331,7 +2353,6 @@
           "other_to_other_chat_p90_ms": 240.133005,
           "other_to_other_chat_p99.9_ms": 444.563234,
           "other_to_other_chat_p99_ms": 394.548916,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 48.21973258584058,
           "other_to_other_chat_slice_1_p99_ms": 265.109187,
           "other_to_other_chat_slice_2_p99_ms": 268.60182,
           "other_to_other_chat_slice_3_p99_ms": 266.081177,
@@ -2348,7 +2369,6 @@
           "other_to_other_pose_p90_ms": 237.72534,
           "other_to_other_pose_p99.9_ms": 284.270206,
           "other_to_other_pose_p99_ms": 265.447391,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 41.78920273921123,
           "other_to_other_pose_slice_1_p99_ms": 264.599435,
           "other_to_other_pose_slice_2_p99_ms": 265.256353,
           "other_to_other_pose_slice_3_p99_ms": 264.889696,
@@ -2370,7 +2390,6 @@
           "to_slow_chat_p90_ms": 241.746204,
           "to_slow_chat_p99.9_ms": 416.610931,
           "to_slow_chat_p99_ms": 394.858472,
-          "to_slow_chat_rfc3550_stream_p99_ms": 38.45800209440818,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 93.50207,
           "to_slow_pose_deliveries": 3325,
@@ -2381,11 +2400,16 @@
           "to_slow_pose_p90_ms": 236.561923,
           "to_slow_pose_p99.9_ms": 287.029986,
           "to_slow_pose_p99_ms": 264.015063,
-          "to_slow_pose_rfc3550_stream_p99_ms": 35.29829066219777,
           "to_slow_pose_unconfirmed_queued_copies": 35,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2304,
-          "udp_max_tx_bytes": 960
+          "udp_max_tx_bytes": 960,
+          "other_to_other_pose_send_order_ewma_p99_ms": 41.78920273921123,
+          "other_to_other_chat_send_order_ewma_p99_ms": 48.21973258584058,
+          "to_slow_pose_send_order_ewma_p99_ms": 35.29829066219777,
+          "to_slow_chat_send_order_ewma_p99_ms": 38.45800209440818,
+          "from_slow_pose_send_order_ewma_p99_ms": 36.03582440624215,
+          "from_slow_chat_send_order_ewma_p99_ms": 24.73615767726238
         },
         "exit_codes": {
           "gateway": 0,
@@ -2614,7 +2638,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-3-1/p15-rtt200-1/candidate",
+        "jitter_log_manifest_sha256": "6ae6bd676c611e72f593f5545ef544aa22d6a43664ffbac0729cb901760b9e26"
       }
     },
     {
@@ -2665,7 +2691,6 @@
           "from_slow_chat_p90_ms": 99.515651,
           "from_slow_chat_p99.9_ms": 502.577681,
           "from_slow_chat_p99_ms": 205.039924,
-          "from_slow_chat_rfc3550_stream_p99_ms": 60.090807658748915,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 0.238471,
           "from_slow_pose_deliveries": 3056,
@@ -2676,7 +2701,6 @@
           "from_slow_pose_p90_ms": 2.227908,
           "from_slow_pose_p99.9_ms": 2.453916,
           "from_slow_pose_p99_ms": 2.344031,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.07088516410154112,
           "from_slow_pose_unconfirmed_queued_copies": 304,
           "join_max_ms": 1179.450389,
           "join_p50_ms": 585.09751,
@@ -2690,7 +2714,6 @@
           "other_to_other_chat_p90_ms": 102.377539,
           "other_to_other_chat_p99.9_ms": 606.359732,
           "other_to_other_chat_p99_ms": 303.558966,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 106.58175472418402,
           "other_to_other_chat_slice_1_p99_ms": 202.551824,
           "other_to_other_chat_slice_2_p99_ms": 399.464452,
           "other_to_other_chat_slice_3_p99_ms": 203.199626,
@@ -2707,7 +2730,6 @@
           "other_to_other_pose_p90_ms": 2.2156,
           "other_to_other_pose_p99.9_ms": 4.335248,
           "other_to_other_pose_p99_ms": 2.850308,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.4410779254327937,
           "other_to_other_pose_slice_1_p99_ms": 2.913054,
           "other_to_other_pose_slice_2_p99_ms": 2.995619,
           "other_to_other_pose_slice_3_p99_ms": 2.864818,
@@ -2729,7 +2751,6 @@
           "to_slow_chat_p90_ms": 107.046328,
           "to_slow_chat_p99.9_ms": 607.809208,
           "to_slow_chat_p99_ms": 507.689256,
-          "to_slow_chat_rfc3550_stream_p99_ms": 95.92124167932319,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 1.988933,
           "to_slow_pose_deliveries": 3048,
@@ -2740,11 +2761,16 @@
           "to_slow_pose_p90_ms": 2.208611,
           "to_slow_pose_p99.9_ms": 4.026037,
           "to_slow_pose_p99_ms": 2.827192,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.45576979420648245,
           "to_slow_pose_unconfirmed_queued_copies": 312,
           "udp_drops": 0,
           "udp_max_rx_bytes": 0,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.4410779254327937,
+          "other_to_other_chat_send_order_ewma_p99_ms": 106.58175472418402,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.45576979420648245,
+          "to_slow_chat_send_order_ewma_p99_ms": 95.92124167932319,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.07088516410154112,
+          "from_slow_chat_send_order_ewma_p99_ms": 60.090807658748915
         },
         "exit_codes": {
           "p1": 0,
@@ -2763,7 +2789,9 @@
           "p8": 0,
           "p9": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-4-1/p15-random5-1/direct",
+        "jitter_log_manifest_sha256": "ecb730351e3b91dbd844f4106896806fc12f938c458a6c5dbc733b69fc2cd8dc"
       },
       "candidate": {
         "status": "measured",
@@ -2779,7 +2807,6 @@
           "from_slow_chat_p90_ms": 103.069718,
           "from_slow_chat_p99.9_ms": 506.205658,
           "from_slow_chat_p99_ms": 302.903357,
-          "from_slow_chat_rfc3550_stream_p99_ms": 70.92690528721356,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 10.184162,
           "from_slow_pose_deliveries": 3005,
@@ -2790,7 +2817,6 @@
           "from_slow_pose_p90_ms": 2.571213,
           "from_slow_pose_p99.9_ms": 15.103582,
           "from_slow_pose_p99_ms": 12.003874,
-          "from_slow_pose_rfc3550_stream_p99_ms": 1.049614615625298,
           "from_slow_pose_unconfirmed_queued_copies": 355,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -2830,7 +2856,6 @@
           "other_to_other_chat_p90_ms": 102.865137,
           "other_to_other_chat_p99.9_ms": 608.449388,
           "other_to_other_chat_p99_ms": 400.919956,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 94.65185183745328,
           "other_to_other_chat_slice_1_p99_ms": 400.919956,
           "other_to_other_chat_slice_2_p99_ms": 300.734791,
           "other_to_other_chat_slice_3_p99_ms": 303.782153,
@@ -2847,7 +2872,6 @@
           "other_to_other_pose_p90_ms": 2.528201,
           "other_to_other_pose_p99.9_ms": 5.087136,
           "other_to_other_pose_p99_ms": 3.055285,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.5610005568319834,
           "other_to_other_pose_slice_1_p99_ms": 2.982814,
           "other_to_other_pose_slice_2_p99_ms": 2.940825,
           "other_to_other_pose_slice_3_p99_ms": 2.99975,
@@ -2869,7 +2893,6 @@
           "to_slow_chat_p90_ms": 99.47347,
           "to_slow_chat_p99.9_ms": 204.288571,
           "to_slow_chat_p99_ms": 204.214368,
-          "to_slow_chat_rfc3550_stream_p99_ms": 47.09647608991597,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 1.132546,
           "to_slow_pose_deliveries": 3045,
@@ -2880,11 +2903,16 @@
           "to_slow_pose_p90_ms": 2.548194,
           "to_slow_pose_p99.9_ms": 4.603215,
           "to_slow_pose_p99_ms": 3.141589,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.2919274890692481,
           "to_slow_pose_unconfirmed_queued_copies": 315,
           "udp_drops": 0,
           "udp_max_rx_bytes": 1920,
-          "udp_max_tx_bytes": 2304
+          "udp_max_tx_bytes": 2304,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.5610005568319834,
+          "other_to_other_chat_send_order_ewma_p99_ms": 94.65185183745328,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.2919274890692481,
+          "to_slow_chat_send_order_ewma_p99_ms": 47.09647608991597,
+          "from_slow_pose_send_order_ewma_p99_ms": 1.049614615625298,
+          "from_slow_chat_send_order_ewma_p99_ms": 70.92690528721356
         },
         "exit_codes": {
           "gateway": 0,
@@ -3113,7 +3141,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-4-1/p15-random5-1/candidate",
+        "jitter_log_manifest_sha256": "c79c832a81d8e49ee03ab0b09ef704798bba3db76cf385ceb8404a366af116a3"
       }
     },
     {
@@ -3164,7 +3194,6 @@
           "from_slow_chat_p90_ms": 103.197096,
           "from_slow_chat_p99.9_ms": 501.690651,
           "from_slow_chat_p99_ms": 203.540107,
-          "from_slow_chat_rfc3550_stream_p99_ms": 43.916374123549595,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 0.457046,
           "from_slow_pose_deliveries": 3240,
@@ -3175,7 +3204,6 @@
           "from_slow_pose_p90_ms": 2.386826,
           "from_slow_pose_p99.9_ms": 4.675586,
           "from_slow_pose_p99_ms": 2.636512,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.03985631703095423,
           "from_slow_pose_unconfirmed_queued_copies": 120,
           "join_max_ms": 1669.316056,
           "join_p50_ms": 634.444519,
@@ -3189,7 +3217,6 @@
           "other_to_other_chat_p90_ms": 3.119583,
           "other_to_other_chat_p99.9_ms": 604.972736,
           "other_to_other_chat_p99_ms": 206.779712,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 68.36517308329343,
           "other_to_other_chat_slice_1_p99_ms": 305.586217,
           "other_to_other_chat_slice_2_p99_ms": 499.88589,
           "other_to_other_chat_slice_3_p99_ms": 302.298376,
@@ -3206,7 +3233,6 @@
           "other_to_other_pose_p90_ms": 2.38074,
           "other_to_other_pose_p99.9_ms": 5.515986,
           "other_to_other_pose_p99_ms": 3.67088,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.8080440472945435,
           "other_to_other_pose_slice_1_p99_ms": 3.948512,
           "other_to_other_pose_slice_2_p99_ms": 3.897027,
           "other_to_other_pose_slice_3_p99_ms": 3.601094,
@@ -3228,7 +3254,6 @@
           "to_slow_chat_p90_ms": 2.861485,
           "to_slow_chat_p99.9_ms": 400.526153,
           "to_slow_chat_p99_ms": 207.002812,
-          "to_slow_chat_rfc3550_stream_p99_ms": 41.71239122350658,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 2.044415,
           "to_slow_pose_deliveries": 3145,
@@ -3239,11 +3264,16 @@
           "to_slow_pose_p90_ms": 2.393258,
           "to_slow_pose_p99.9_ms": 5.612242,
           "to_slow_pose_p99_ms": 3.774497,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.5195431746714824,
           "to_slow_pose_unconfirmed_queued_copies": 215,
           "udp_drops": 0,
           "udp_max_rx_bytes": 9600,
-          "udp_max_tx_bytes": 2304
+          "udp_max_tx_bytes": 2304,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.8080440472945435,
+          "other_to_other_chat_send_order_ewma_p99_ms": 68.36517308329343,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.5195431746714824,
+          "to_slow_chat_send_order_ewma_p99_ms": 41.71239122350658,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.03985631703095423,
+          "from_slow_chat_send_order_ewma_p99_ms": 43.916374123549595
         },
         "exit_codes": {
           "p1": 0,
@@ -3262,7 +3292,9 @@
           "p8": 0,
           "p9": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-5-1/p15-burst3-1/direct",
+        "jitter_log_manifest_sha256": "d13e207c730a35212448d361bd5d1f6ab43c4e44b8c2c3bfdd2a83cf039301d8"
       },
       "candidate": {
         "status": "measured",
@@ -3278,7 +3310,6 @@
           "from_slow_chat_p90_ms": 3.393317,
           "from_slow_chat_p99.9_ms": 207.709432,
           "from_slow_chat_p99_ms": 204.586261,
-          "from_slow_chat_rfc3550_stream_p99_ms": 23.38595907750573,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 19.942766,
           "from_slow_pose_deliveries": 3204,
@@ -3289,7 +3320,6 @@
           "from_slow_pose_p90_ms": 3.0032,
           "from_slow_pose_p99.9_ms": 25.227284,
           "from_slow_pose_p99_ms": 21.323747,
-          "from_slow_pose_rfc3550_stream_p99_ms": 1.7227898691474013,
           "from_slow_pose_unconfirmed_queued_copies": 156,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -3329,7 +3359,6 @@
           "other_to_other_chat_p90_ms": 102.622686,
           "other_to_other_chat_p99.9_ms": 503.63659,
           "other_to_other_chat_p99_ms": 205.058047,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 82.96382757815076,
           "other_to_other_chat_slice_1_p99_ms": 204.758198,
           "other_to_other_chat_slice_2_p99_ms": 206.348736,
           "other_to_other_chat_slice_3_p99_ms": 204.088488,
@@ -3346,7 +3375,6 @@
           "other_to_other_pose_p90_ms": 3.027914,
           "other_to_other_pose_p99.9_ms": 11.180074,
           "other_to_other_pose_p99_ms": 7.073075,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 1.9327452024854241,
           "other_to_other_pose_slice_1_p99_ms": 6.36594,
           "other_to_other_pose_slice_2_p99_ms": 6.945087,
           "other_to_other_pose_slice_3_p99_ms": 8.01045,
@@ -3368,7 +3396,6 @@
           "to_slow_chat_p90_ms": 103.360517,
           "to_slow_chat_p99.9_ms": 302.808618,
           "to_slow_chat_p99_ms": 206.052328,
-          "to_slow_chat_rfc3550_stream_p99_ms": 56.10412315381911,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 6.12364,
           "to_slow_pose_deliveries": 3170,
@@ -3379,11 +3406,16 @@
           "to_slow_pose_p90_ms": 3.007795,
           "to_slow_pose_p99.9_ms": 11.177664,
           "to_slow_pose_p99_ms": 6.753468,
-          "to_slow_pose_rfc3550_stream_p99_ms": 2.1349207487629958,
           "to_slow_pose_unconfirmed_queued_copies": 190,
           "udp_drops": 0,
           "udp_max_rx_bytes": 960,
-          "udp_max_tx_bytes": 960
+          "udp_max_tx_bytes": 960,
+          "other_to_other_pose_send_order_ewma_p99_ms": 1.9327452024854241,
+          "other_to_other_chat_send_order_ewma_p99_ms": 82.96382757815076,
+          "to_slow_pose_send_order_ewma_p99_ms": 2.1349207487629958,
+          "to_slow_chat_send_order_ewma_p99_ms": 56.10412315381911,
+          "from_slow_pose_send_order_ewma_p99_ms": 1.7227898691474013,
+          "from_slow_chat_send_order_ewma_p99_ms": 23.38595907750573
         },
         "exit_codes": {
           "gateway": 0,
@@ -3612,7 +3644,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-5-1/p15-burst3-1/candidate",
+        "jitter_log_manifest_sha256": "f4c6a4669a530654545be9285f591f5fd8fb484eb1863c7d783ff18c2d40a38b"
       }
     },
     {
@@ -3665,7 +3699,6 @@
           "from_slow_chat_p90_ms": 100.926214,
           "from_slow_chat_p99.9_ms": 604.007797,
           "from_slow_chat_p99_ms": 402.828034,
-          "from_slow_chat_rfc3550_stream_p99_ms": 65.63106466335445,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 0.159535,
           "from_slow_pose_deliveries": 2933,
@@ -3676,7 +3709,6 @@
           "from_slow_pose_p90_ms": 2.278511,
           "from_slow_pose_p99.9_ms": 2.486205,
           "from_slow_pose_p99_ms": 2.346794,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.08215861318410121,
           "from_slow_pose_unconfirmed_queued_copies": 427,
           "join_max_ms": 1184.429046,
           "join_p50_ms": 507.23212,
@@ -3690,7 +3722,6 @@
           "other_to_other_chat_p90_ms": 202.002746,
           "other_to_other_chat_p99.9_ms": 800.894971,
           "other_to_other_chat_p99_ms": 603.374635,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 117.56064702910663,
           "other_to_other_chat_slice_1_p99_ms": 603.401944,
           "other_to_other_chat_slice_2_p99_ms": 404.012278,
           "other_to_other_chat_slice_3_p99_ms": 602.745724,
@@ -3707,7 +3738,6 @@
           "other_to_other_pose_p90_ms": 2.280273,
           "other_to_other_pose_p99.9_ms": 4.267917,
           "other_to_other_pose_p99_ms": 2.912339,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.6851974463231116,
           "other_to_other_pose_slice_1_p99_ms": 3.272508,
           "other_to_other_pose_slice_2_p99_ms": 3.122354,
           "other_to_other_pose_slice_3_p99_ms": 2.50777,
@@ -3729,7 +3759,6 @@
           "to_slow_chat_p90_ms": 201.386203,
           "to_slow_chat_p99.9_ms": 701.401286,
           "to_slow_chat_p99_ms": 603.306046,
-          "to_slow_chat_rfc3550_stream_p99_ms": 92.22233495815837,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 1.95692,
           "to_slow_pose_deliveries": 2996,
@@ -3740,11 +3769,16 @@
           "to_slow_pose_p90_ms": 2.204185,
           "to_slow_pose_p99.9_ms": 4.240661,
           "to_slow_pose_p99_ms": 2.805928,
-          "to_slow_pose_rfc3550_stream_p99_ms": 0.5484539880072792,
           "to_slow_pose_unconfirmed_queued_copies": 364,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2304,
-          "udp_max_tx_bytes": 2304
+          "udp_max_tx_bytes": 2304,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.6851974463231116,
+          "other_to_other_chat_send_order_ewma_p99_ms": 117.56064702910663,
+          "to_slow_pose_send_order_ewma_p99_ms": 0.5484539880072792,
+          "to_slow_chat_send_order_ewma_p99_ms": 92.22233495815837,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.08215861318410121,
+          "from_slow_chat_send_order_ewma_p99_ms": 65.63106466335445
         },
         "exit_codes": {
           "p1": 0,
@@ -3763,7 +3797,9 @@
           "p8": 0,
           "p9": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-6-1/p15-burst5-1/direct",
+        "jitter_log_manifest_sha256": "9f439ee72825984d14b52e55f72e7871a5b709612bc6ec986aadab2ce3b5e987"
       },
       "candidate": {
         "status": "measured",
@@ -3779,7 +3815,6 @@
           "from_slow_chat_p90_ms": 105.48976,
           "from_slow_chat_p99.9_ms": 608.326616,
           "from_slow_chat_p99_ms": 606.38762,
-          "from_slow_chat_rfc3550_stream_p99_ms": 85.26531654213449,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 10.747956,
           "from_slow_pose_deliveries": 3061,
@@ -3790,7 +3825,6 @@
           "from_slow_pose_p90_ms": 2.68986,
           "from_slow_pose_p99.9_ms": 19.058016,
           "from_slow_pose_p99_ms": 9.5938,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.6192544201726103,
           "from_slow_pose_unconfirmed_queued_copies": 299,
           "gateway_drop_closed": 4,
           "gateway_drop_expired": 0,
@@ -3830,7 +3864,6 @@
           "other_to_other_chat_p90_ms": 202.710259,
           "other_to_other_chat_p99.9_ms": 709.732471,
           "other_to_other_chat_p99_ms": 602.858186,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 100.54266406420636,
           "other_to_other_chat_slice_1_p99_ms": 506.694693,
           "other_to_other_chat_slice_2_p99_ms": 602.943752,
           "other_to_other_chat_slice_3_p99_ms": 504.171324,
@@ -3847,7 +3880,6 @@
           "other_to_other_pose_p90_ms": 2.689968,
           "other_to_other_pose_p99.9_ms": 8.103631,
           "other_to_other_pose_p99_ms": 4.432035,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 1.4461820293381304,
           "other_to_other_pose_slice_1_p99_ms": 4.140572,
           "other_to_other_pose_slice_2_p99_ms": 4.127149,
           "other_to_other_pose_slice_3_p99_ms": 3.869784,
@@ -3869,7 +3901,6 @@
           "to_slow_chat_p90_ms": 201.788982,
           "to_slow_chat_p99.9_ms": 607.61115,
           "to_slow_chat_p99_ms": 403.246275,
-          "to_slow_chat_rfc3550_stream_p99_ms": 62.959420805477755,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 2.924938,
           "to_slow_pose_deliveries": 2999,
@@ -3880,11 +3911,16 @@
           "to_slow_pose_p90_ms": 2.708656,
           "to_slow_pose_p99.9_ms": 10.4011,
           "to_slow_pose_p99_ms": 4.701798,
-          "to_slow_pose_rfc3550_stream_p99_ms": 1.2360889286635424,
           "to_slow_pose_unconfirmed_queued_copies": 361,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2304,
-          "udp_max_tx_bytes": 6912
+          "udp_max_tx_bytes": 6912,
+          "other_to_other_pose_send_order_ewma_p99_ms": 1.4461820293381304,
+          "other_to_other_chat_send_order_ewma_p99_ms": 100.54266406420636,
+          "to_slow_pose_send_order_ewma_p99_ms": 1.2360889286635424,
+          "to_slow_chat_send_order_ewma_p99_ms": 62.959420805477755,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.6192544201726103,
+          "from_slow_chat_send_order_ewma_p99_ms": 85.26531654213449
         },
         "exit_codes": {
           "gateway": 0,
@@ -4113,7 +4149,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-6-1/p15-burst5-1/candidate",
+        "jitter_log_manifest_sha256": "f0230db5ac4fb75d614dfb654b0f3316e6a6f87bd34dd51ff81fbeadb1afe1c4"
       }
     },
     {
@@ -4188,7 +4226,6 @@
           "from_slow_chat_p90_ms": 83.519136,
           "from_slow_chat_p99.9_ms": 87.309713,
           "from_slow_chat_p99_ms": 87.219793,
-          "from_slow_chat_rfc3550_stream_p99_ms": 20.912411388341425,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 83.392411,
           "from_slow_pose_deliveries": 3360,
@@ -4199,7 +4236,6 @@
           "from_slow_pose_p90_ms": 85.161555,
           "from_slow_pose_p99.9_ms": 89.208627,
           "from_slow_pose_p99_ms": 88.524539,
-          "from_slow_pose_rfc3550_stream_p99_ms": 28.529243019024783,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "join_max_ms": 1424.184748,
           "join_p50_ms": 968.261728,
@@ -4213,7 +4249,6 @@
           "other_to_other_chat_p90_ms": 84.965899,
           "other_to_other_chat_p99.9_ms": 89.840492,
           "other_to_other_chat_p99_ms": 88.596798,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 23.021722708297837,
           "other_to_other_chat_slice_1_p99_ms": 88.631023,
           "other_to_other_chat_slice_2_p99_ms": 89.112408,
           "other_to_other_chat_slice_3_p99_ms": 88.994397,
@@ -4230,7 +4265,6 @@
           "other_to_other_pose_p90_ms": 85.199515,
           "other_to_other_pose_p99.9_ms": 89.808352,
           "other_to_other_pose_p99_ms": 88.591093,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 38.05265439515695,
           "other_to_other_pose_slice_1_p99_ms": 88.507706,
           "other_to_other_pose_slice_2_p99_ms": 88.610583,
           "other_to_other_pose_slice_3_p99_ms": 88.624282,
@@ -4252,7 +4286,6 @@
           "to_slow_chat_p90_ms": 84.451805,
           "to_slow_chat_p99.9_ms": 88.37661,
           "to_slow_chat_p99_ms": 88.083796,
-          "to_slow_chat_rfc3550_stream_p99_ms": 22.04586647860225,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 84.210224,
           "to_slow_pose_deliveries": 3360,
@@ -4263,11 +4296,16 @@
           "to_slow_pose_p90_ms": 85.221388,
           "to_slow_pose_p99.9_ms": 89.854373,
           "to_slow_pose_p99_ms": 88.681813,
-          "to_slow_pose_rfc3550_stream_p99_ms": 32.15422806496014,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2880,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 38.05265439515695,
+          "other_to_other_chat_send_order_ewma_p99_ms": 23.021722708297837,
+          "to_slow_pose_send_order_ewma_p99_ms": 32.15422806496014,
+          "to_slow_chat_send_order_ewma_p99_ms": 22.04586647860225,
+          "from_slow_pose_send_order_ewma_p99_ms": 28.529243019024783,
+          "from_slow_chat_send_order_ewma_p99_ms": 20.912411388341425
         },
         "exit_codes": {
           "p1": 0,
@@ -4286,7 +4324,9 @@
           "p8": 0,
           "p9": 0,
           "relay-1": 0
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-7-1/p15-reorder-1/direct",
+        "jitter_log_manifest_sha256": "5ed99c052955e60b1e3fc80e683cc600b52a18891fca29e3bbc726fb8e9383eb"
       },
       "candidate": {
         "status": "measured",
@@ -4302,7 +4342,6 @@
           "from_slow_chat_p90_ms": 84.636305,
           "from_slow_chat_p99.9_ms": 90.233499,
           "from_slow_chat_p99_ms": 89.98812,
-          "from_slow_chat_rfc3550_stream_p99_ms": 22.949430669215452,
           "from_slow_chat_unconfirmed_queued_copies": 0,
           "from_slow_pose_abs_ipdv_p99_ms": 83.630549,
           "from_slow_pose_deliveries": 3360,
@@ -4313,7 +4352,6 @@
           "from_slow_pose_p90_ms": 85.24685,
           "from_slow_pose_p99.9_ms": 89.755262,
           "from_slow_pose_p99_ms": 88.572864,
-          "from_slow_pose_rfc3550_stream_p99_ms": 32.10847163513711,
           "from_slow_pose_unconfirmed_queued_copies": 0,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 0,
@@ -4353,7 +4391,6 @@
           "other_to_other_chat_p90_ms": 85.279493,
           "other_to_other_chat_p99.9_ms": 89.936713,
           "other_to_other_chat_p99_ms": 88.758291,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 25.906597476278375,
           "other_to_other_chat_slice_1_p99_ms": 89.188415,
           "other_to_other_chat_slice_2_p99_ms": 88.758291,
           "other_to_other_chat_slice_3_p99_ms": 87.319624,
@@ -4370,7 +4407,6 @@
           "other_to_other_pose_p90_ms": 85.558336,
           "other_to_other_pose_p99.9_ms": 90.232157,
           "other_to_other_pose_p99_ms": 88.831638,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 38.03413525876404,
           "other_to_other_pose_slice_1_p99_ms": 88.752253,
           "other_to_other_pose_slice_2_p99_ms": 89.060335,
           "other_to_other_pose_slice_3_p99_ms": 88.841921,
@@ -4392,7 +4428,6 @@
           "to_slow_chat_p90_ms": 85.309865,
           "to_slow_chat_p99.9_ms": 89.623471,
           "to_slow_chat_p99_ms": 88.091318,
-          "to_slow_chat_rfc3550_stream_p99_ms": 22.230405963732117,
           "to_slow_chat_unconfirmed_queued_copies": 0,
           "to_slow_pose_abs_ipdv_p99_ms": 84.154159,
           "to_slow_pose_deliveries": 3360,
@@ -4403,11 +4438,16 @@
           "to_slow_pose_p90_ms": 85.599345,
           "to_slow_pose_p99.9_ms": 90.224726,
           "to_slow_pose_p99_ms": 88.86326,
-          "to_slow_pose_rfc3550_stream_p99_ms": 37.028016019336555,
           "to_slow_pose_unconfirmed_queued_copies": 0,
           "udp_drops": 0,
           "udp_max_rx_bytes": 9600,
-          "udp_max_tx_bytes": 0
+          "udp_max_tx_bytes": 0,
+          "other_to_other_pose_send_order_ewma_p99_ms": 38.03413525876404,
+          "other_to_other_chat_send_order_ewma_p99_ms": 25.906597476278375,
+          "to_slow_pose_send_order_ewma_p99_ms": 37.028016019336555,
+          "to_slow_chat_send_order_ewma_p99_ms": 22.230405963732117,
+          "from_slow_pose_send_order_ewma_p99_ms": 32.10847163513711,
+          "from_slow_chat_send_order_ewma_p99_ms": 22.949430669215452
         },
         "exit_codes": {
           "gateway": 0,
@@ -4636,7 +4676,9 @@
               "dropped_lifecycle": 0
             }
           }
-        }
+        },
+        "jitter_log_source": "route-b-focused-logs-7-1/p15-reorder-1/candidate",
+        "jitter_log_manifest_sha256": "e62ad12c0c6a4162612e665e07de25233afc52f2d2a6d21ff7d83b8f01615948"
       }
     },
     {
@@ -4762,7 +4804,6 @@
           "from_slow_chat_p90_ms": 16674.463516,
           "from_slow_chat_p99.9_ms": 25011.209835,
           "from_slow_chat_p99_ms": 25010.846724,
-          "from_slow_chat_rfc3550_stream_p99_ms": 1275.3606168084307,
           "from_slow_chat_unconfirmed_queued_copies": 224,
           "from_slow_pose_abs_ipdv_p99_ms": 101.142662,
           "from_slow_pose_deliveries": 11578,
@@ -4773,7 +4814,6 @@
           "from_slow_pose_p90_ms": 2.262068,
           "from_slow_pose_p99.9_ms": 2332.419293,
           "from_slow_pose_p99_ms": 1533.799824,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.1499480866606828,
           "from_slow_pose_unconfirmed_queued_copies": 5222,
           "join_max_ms": 1011.496424,
           "join_p50_ms": 584.296351,
@@ -4787,7 +4827,6 @@
           "other_to_other_chat_p90_ms": 2.259712,
           "other_to_other_chat_p99.9_ms": 4.087433,
           "other_to_other_chat_p99_ms": 2.875188,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 1.200334163332041,
           "other_to_other_chat_slice_1_p99_ms": 2.49875,
           "other_to_other_chat_slice_2_p99_ms": 3.636631,
           "other_to_other_chat_slice_3_p99_ms": 3.164801,
@@ -4804,7 +4843,6 @@
           "other_to_other_pose_p90_ms": 2.236346,
           "other_to_other_pose_p99.9_ms": 4.281451,
           "other_to_other_pose_p99_ms": 2.718622,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.8118100773610527,
           "other_to_other_pose_slice_1_p99_ms": 2.673741,
           "other_to_other_pose_slice_2_p99_ms": 2.66981,
           "other_to_other_pose_slice_3_p99_ms": 2.632378,
@@ -4832,7 +4870,6 @@
           "to_slow_chat_p90_ms": 77158.036173,
           "to_slow_chat_p99.9_ms": 77357.511154,
           "to_slow_chat_p99_ms": 77357.511154,
-          "to_slow_chat_rfc3550_stream_p99_ms": 4333.876700433594,
           "to_slow_chat_unconfirmed_queued_copies": 923,
           "to_slow_pose_abs_ipdv_p99_ms": 4911.906454,
           "to_slow_pose_deliveries": 798,
@@ -4843,11 +4880,16 @@
           "to_slow_pose_p90_ms": 6977.84458,
           "to_slow_pose_p99.9_ms": 7845.980534,
           "to_slow_pose_p99_ms": 7681.573723,
-          "to_slow_pose_rfc3550_stream_p99_ms": 596.5437172053644,
           "to_slow_pose_unconfirmed_queued_copies": 16002,
           "udp_drops": 0,
           "udp_max_rx_bytes": 2304,
-          "udp_max_tx_bytes": 212544
+          "udp_max_tx_bytes": 212544,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.8118100773610527,
+          "other_to_other_chat_send_order_ewma_p99_ms": 1.200334163332041,
+          "to_slow_pose_send_order_ewma_p99_ms": 596.5437172053644,
+          "to_slow_chat_send_order_ewma_p99_ms": 4333.876700433594,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.1499480866606828,
+          "from_slow_chat_send_order_ewma_p99_ms": 1275.3606168084307
         },
         "exit_codes": {
           "p1": 0,
@@ -4881,7 +4923,6 @@
             "from_slow_chat_p90_ms": 2.243754,
             "from_slow_chat_p99.9_ms": 2.373197,
             "from_slow_chat_p99_ms": 2.338686,
-            "from_slow_chat_rfc3550_stream_p99_ms": 1.2357225862173726,
             "from_slow_chat_unconfirmed_queued_copies": 0,
             "from_slow_pose_abs_ipdv_p99_ms": 1.962463,
             "from_slow_pose_deliveries": 16800,
@@ -4892,7 +4933,6 @@
             "from_slow_pose_p90_ms": 2.251724,
             "from_slow_pose_p99.9_ms": 4.544372,
             "from_slow_pose_p99_ms": 3.434246,
-            "from_slow_pose_rfc3550_stream_p99_ms": 0.04901200046510367,
             "from_slow_pose_unconfirmed_queued_copies": 0,
             "join_max_ms": 607.779502,
             "join_p50_ms": 552.773624,
@@ -4906,7 +4946,6 @@
             "other_to_other_chat_p90_ms": 2.253557,
             "other_to_other_chat_p99.9_ms": 2.936279,
             "other_to_other_chat_p99_ms": 2.35329,
-            "other_to_other_chat_rfc3550_stream_p99_ms": 1.239574756080791,
             "other_to_other_chat_slice_1_p99_ms": 2.395184,
             "other_to_other_chat_slice_2_p99_ms": 2.482227,
             "other_to_other_chat_slice_3_p99_ms": 2.350165,
@@ -4923,7 +4962,6 @@
             "other_to_other_pose_p90_ms": 2.220821,
             "other_to_other_pose_p99.9_ms": 3.551843,
             "other_to_other_pose_p99_ms": 2.403719,
-            "other_to_other_pose_rfc3550_stream_p99_ms": 0.4885201567982469,
             "other_to_other_pose_slice_1_p99_ms": 2.377895,
             "other_to_other_pose_slice_2_p99_ms": 2.33658,
             "other_to_other_pose_slice_3_p99_ms": 2.329197,
@@ -4945,7 +4983,6 @@
             "to_slow_chat_p90_ms": 2.167152,
             "to_slow_chat_p99.9_ms": 2.790901,
             "to_slow_chat_p99_ms": 2.283853,
-            "to_slow_chat_rfc3550_stream_p99_ms": 1.223179562890973,
             "to_slow_chat_unconfirmed_queued_copies": 0,
             "to_slow_pose_abs_ipdv_p99_ms": 1.928701,
             "to_slow_pose_deliveries": 16800,
@@ -4956,11 +4993,16 @@
             "to_slow_pose_p90_ms": 2.159769,
             "to_slow_pose_p99.9_ms": 3.354004,
             "to_slow_pose_p99_ms": 2.378796,
-            "to_slow_pose_rfc3550_stream_p99_ms": 0.48332545360746043,
             "to_slow_pose_unconfirmed_queued_copies": 0,
             "udp_drops": 0,
             "udp_max_rx_bytes": 2304,
-            "udp_max_tx_bytes": 2304
+            "udp_max_tx_bytes": 2304,
+            "other_to_other_pose_send_order_ewma_p99_ms": 0.4885201567982469,
+            "other_to_other_chat_send_order_ewma_p99_ms": 1.239574756080791,
+            "to_slow_pose_send_order_ewma_p99_ms": 0.48332545360746043,
+            "to_slow_chat_send_order_ewma_p99_ms": 1.223179562890973,
+            "from_slow_pose_send_order_ewma_p99_ms": 0.04901200046510367,
+            "from_slow_chat_send_order_ewma_p99_ms": 1.2357225862173726
           },
           "exit_codes": {
             "p1": 0,
@@ -4979,8 +5021,12 @@
             "p8": 0,
             "p9": 0,
             "relay-1": 0
-          }
-        }
+          },
+          "jitter_log_source": "route-b-focused-logs-8-1/p15-slow-1/direct-control",
+          "jitter_log_manifest_sha256": "e641f43d09bb58fe6d46a28bf11ceb8cd0bc3f15c52e64b06a7b034ca5ce4f05"
+        },
+        "jitter_log_source": "route-b-focused-logs-8-1/p15-slow-1/direct",
+        "jitter_log_manifest_sha256": "f5fb6e6319524330125bcaddc6e3a1fbba4863fbac6c7e0f226280055546e76a"
       },
       "candidate": {
         "status": "measured",
@@ -4996,7 +5042,6 @@
           "from_slow_chat_p90_ms": 1301.309371,
           "from_slow_chat_p99.9_ms": 5290.99291,
           "from_slow_chat_p99_ms": 5290.760403,
-          "from_slow_chat_rfc3550_stream_p99_ms": 203.48367629020794,
           "from_slow_chat_unconfirmed_queued_copies": 182,
           "from_slow_pose_abs_ipdv_p99_ms": 100.430435,
           "from_slow_pose_deliveries": 13132,
@@ -5007,7 +5052,6 @@
           "from_slow_pose_p90_ms": 2.66215,
           "from_slow_pose_p99.9_ms": 5685.413414,
           "from_slow_pose_p99_ms": 1934.948985,
-          "from_slow_pose_rfc3550_stream_p99_ms": 0.3570572876566274,
           "from_slow_pose_unconfirmed_queued_copies": 3668,
           "gateway_drop_closed": 0,
           "gateway_drop_expired": 40,
@@ -5047,7 +5091,6 @@
           "other_to_other_chat_p90_ms": 2.696581,
           "other_to_other_chat_p99.9_ms": 1408.097805,
           "other_to_other_chat_p99_ms": 735.092139,
-          "other_to_other_chat_rfc3550_stream_p99_ms": 57.79913166714419,
           "other_to_other_chat_slice_1_p99_ms": 5.918908,
           "other_to_other_chat_slice_2_p99_ms": 5.764791,
           "other_to_other_chat_slice_3_p99_ms": 4.910951,
@@ -5064,7 +5107,6 @@
           "other_to_other_pose_p90_ms": 2.59545,
           "other_to_other_pose_p99.9_ms": 89.801175,
           "other_to_other_pose_p99_ms": 4.994187,
-          "other_to_other_pose_rfc3550_stream_p99_ms": 0.6656000249173862,
           "other_to_other_pose_slice_1_p99_ms": 4.525258,
           "other_to_other_pose_slice_2_p99_ms": 4.784011,
           "other_to_other_pose_slice_3_p99_ms": 4.591847,
@@ -5092,7 +5134,6 @@
           "to_slow_chat_p90_ms": 80270.819695,
           "to_slow_chat_p99.9_ms": 80270.819695,
           "to_slow_chat_p99_ms": 80270.819695,
-          "to_slow_chat_rfc3550_stream_p99_ms": null,
           "to_slow_chat_unconfirmed_queued_copies": 983,
           "to_slow_pose_abs_ipdv_p99_ms": 6341.757249,
           "to_slow_pose_deliveries": 819,
@@ -5103,11 +5144,16 @@
           "to_slow_pose_p90_ms": 7762.94893,
           "to_slow_pose_p99.9_ms": 8801.070537,
           "to_slow_pose_p99_ms": 8542.085248,
-          "to_slow_pose_rfc3550_stream_p99_ms": 1646.4751766920008,
           "to_slow_pose_unconfirmed_queued_copies": 15981,
           "udp_drops": 0,
           "udp_max_rx_bytes": 108480,
-          "udp_max_tx_bytes": 212544
+          "udp_max_tx_bytes": 212544,
+          "other_to_other_pose_send_order_ewma_p99_ms": 0.6656000249173862,
+          "other_to_other_chat_send_order_ewma_p99_ms": 57.79913166714419,
+          "to_slow_pose_send_order_ewma_p99_ms": 1646.4751766920008,
+          "to_slow_chat_send_order_ewma_p99_ms": null,
+          "from_slow_pose_send_order_ewma_p99_ms": 0.3570572876566274,
+          "from_slow_chat_send_order_ewma_p99_ms": 203.48367629020794
         },
         "exit_codes": {
           "gateway": 0,
@@ -5351,7 +5397,6 @@
             "from_slow_chat_p90_ms": 2.694794,
             "from_slow_chat_p99.9_ms": 5.222322,
             "from_slow_chat_p99_ms": 2.954484,
-            "from_slow_chat_rfc3550_stream_p99_ms": 1.0409239795929242,
             "from_slow_chat_unconfirmed_queued_copies": 0,
             "from_slow_pose_abs_ipdv_p99_ms": 3.835352,
             "from_slow_pose_deliveries": 16800,
@@ -5362,7 +5407,6 @@
             "from_slow_pose_p90_ms": 2.903584,
             "from_slow_pose_p99.9_ms": 8.107223,
             "from_slow_pose_p99_ms": 5.454892,
-            "from_slow_pose_rfc3550_stream_p99_ms": 0.18803494575902321,
             "from_slow_pose_unconfirmed_queued_copies": 0,
             "gateway_drop_closed": 0,
             "gateway_drop_expired": 0,
@@ -5402,7 +5446,6 @@
             "other_to_other_chat_p90_ms": 2.696518,
             "other_to_other_chat_p99.9_ms": 6.370041,
             "other_to_other_chat_p99_ms": 4.083969,
-            "other_to_other_chat_rfc3550_stream_p99_ms": 1.6973842441624705,
             "other_to_other_chat_slice_1_p99_ms": 3.756099,
             "other_to_other_chat_slice_2_p99_ms": 4.046122,
             "other_to_other_chat_slice_3_p99_ms": 3.911729,
@@ -5419,7 +5462,6 @@
             "other_to_other_pose_p90_ms": 2.61275,
             "other_to_other_pose_p99.9_ms": 6.42914,
             "other_to_other_pose_p99_ms": 3.61894,
-            "other_to_other_pose_rfc3550_stream_p99_ms": 0.5658209925384982,
             "other_to_other_pose_slice_1_p99_ms": 3.93959,
             "other_to_other_pose_slice_2_p99_ms": 4.609813,
             "other_to_other_pose_slice_3_p99_ms": 4.48768,
@@ -5441,7 +5483,6 @@
             "to_slow_chat_p90_ms": 2.767533,
             "to_slow_chat_p99.9_ms": 7.209366,
             "to_slow_chat_p99_ms": 5.017493,
-            "to_slow_chat_rfc3550_stream_p99_ms": 1.567389034089217,
             "to_slow_chat_unconfirmed_queued_copies": 0,
             "to_slow_pose_abs_ipdv_p99_ms": 2.173379,
             "to_slow_pose_deliveries": 16800,
@@ -5452,11 +5493,16 @@
             "to_slow_pose_p90_ms": 2.637069,
             "to_slow_pose_p99.9_ms": 6.636321,
             "to_slow_pose_p99_ms": 3.687448,
-            "to_slow_pose_rfc3550_stream_p99_ms": 0.555370967272743,
             "to_slow_pose_unconfirmed_queued_copies": 0,
             "udp_drops": 0,
             "udp_max_rx_bytes": 3840,
-            "udp_max_tx_bytes": 960
+            "udp_max_tx_bytes": 960,
+            "other_to_other_pose_send_order_ewma_p99_ms": 0.5658209925384982,
+            "other_to_other_chat_send_order_ewma_p99_ms": 1.6973842441624705,
+            "to_slow_pose_send_order_ewma_p99_ms": 0.555370967272743,
+            "to_slow_chat_send_order_ewma_p99_ms": 1.567389034089217,
+            "from_slow_pose_send_order_ewma_p99_ms": 0.18803494575902321,
+            "from_slow_chat_send_order_ewma_p99_ms": 1.0409239795929242
           },
           "exit_codes": {
             "gateway": 0,
@@ -5685,9 +5731,19 @@
                 "dropped_lifecycle": 0
               }
             }
-          }
-        }
+          },
+          "jitter_log_source": "route-b-focused-logs-8-1/p15-slow-1/candidate-control",
+          "jitter_log_manifest_sha256": "6e9b1bc67e41feac3b3e02aec38c5c5c9186ec48d4ecb5166069b81a2ebd3985"
+        },
+        "jitter_log_source": "route-b-focused-logs-8-1/p15-slow-1/candidate",
+        "jitter_log_manifest_sha256": "a4fda03737e6baf7d9f698203c80ea87f96076ff775185ffcc412dfce5ba6369"
       }
     }
-  ]
+  ],
+  "jitter_reduction": {
+    "order": "sender_sequence_within_directed_channel_stream",
+    "measured_arms_including_slow_controls": 24,
+    "log_manifest_sha256": "SHA-256 of the sorted JSON player-log basenames and their SHA-256 digests",
+    "method": "Offline reduction of original hosted application logs; non-jitter fields matched the bound paired receipts."
+  }
 }
