@@ -11,6 +11,8 @@ on:
       - external/sco-core
       - platform3/community-internet/transport/**
       - qualification/platform3/community-internet/transport/**
+      - docs/design/community-internet-path.md
+      - qualification/platform3/community-internet/path-design/**
       - plugins/multiplayer/**
       - server/**
   pull_request:
@@ -44,6 +46,9 @@ jobs:
           GIT_CONFIG_COUNT: '1'
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: 'false'
+
+      - name: Run Route B path policy cases
+        run: python -B -m unittest discover -s qualification/platform3/community-internet/path-design -p test_path_cases.py
 
       - name: Build the transport and fixture probe
         working-directory: platform3/community-internet/transport
