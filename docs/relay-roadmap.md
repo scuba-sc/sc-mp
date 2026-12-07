@@ -1,12 +1,22 @@
 # Relay roadmap
 
-## Current baseline (2026-11-02)
+## SDK 2.5.0 development line
 
-Current main is `9b73627b07a4d7a585b68f38ba6a50e4fb3968fa`, with integration PRs #14–#18 and #20
-merged. The published SDK 2.4.0 source is `6106fa3639cbcc28f78a1ded8de2707de019f4d3`. Current
-Windows/Linux CI and loopback tests exercise synthetic relay behavior only. Session authority and
-receipts are process-rooted and volatile; durable recovery and a native game authority bridge remain
-future work. No in-game co-presence run is recorded.
+The plugin and the standalone relay [build from the Core source pin](../README.md#build).
+SDK version labels are informational; the two endpoints still need the same
+co-presence wire generation. The game reaches peers or the relay by a LAN/private
+VPN address. Remote peers do not gate offline launch; the launcher must establish
+the sandbox and the standalone relay applies its own `allowed_addresses` filter.
+
+Windows and Linux builds, synthetic services, and loopback transport prove
+only those test environments. Session authority and receipts remain volatile;
+durable recovery, native game authority, and in-game co-presence are unverified.
+
+## Historical baseline (2026-11-02)
+
+At that date main was `9b73627b07a4d7a585b68f38ba6a50e4fb3968fa`, with
+integration PRs #14–#18 and #20 merged. The published SDK 2.4.0 source was
+`6106fa3639cbcc28f78a1ded8de2707de019f4d3`.
 
 Imported from sc-offline PR #133 (commit 97b0b7a). The PR description, as written there:
 

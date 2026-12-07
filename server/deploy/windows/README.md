@@ -21,9 +21,11 @@ points such as symlinks or junctions. Hidden directories, including `AppData`, a
 ## Build and stage
 
 From a Developer PowerShell with CMake and the Visual Studio C++ workload
-available, build the relay from the repository root:
+available, build the relay from the repository root. Initialize the Core submodule;
+it supplies the source kit on the SDK 2.5.0 development line, with no release download:
 
 ```powershell
+git submodule update --init
 cmake -S . -B build -DSC_MP_BUILD_RELAY=ON
 cmake --build build --config Release --target sco-relay
 ```
@@ -47,9 +49,10 @@ Open `$relayDirectory\sco-relay.conf` in a local editor and replace the placehol
 
 The copied example leaves `allowed_addresses` commented, so the relay's
 built-in loopback/private-range filter remains in effect. The staging script
-never starts the relay. If you manually add public ranges to the config, the
-relay can accept players from those ranges; the kit neither writes those
-ranges nor changes your firewall.
+never starts the relay. Its `allowed_addresses` is separate from sc-offline's
+firewall: widening the relay filter does not give the game access to public
+peers, and missing or unreachable peers do not gate offline mode. Use the relay's
+LAN or private VPN address from the game.
 
 Change `$relayDirectory` in the example if you selected a different folder.
 

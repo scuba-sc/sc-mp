@@ -1,6 +1,8 @@
 # ADR 0005 — synthetic authority as an SDK service consumer
 
-Status: implemented synthetic consumer milestone. Baseline: sc-mp PR #17 source
+Status: **Historical synthetic consumer milestone**, not native authority or
+durable recovery evidence. Current builds follow [Build ADR 0003](adr/0003-core-from-source.md).
+Historical baseline: sc-mp PR #17 source
 head `7de9b52b6508c09d6639ef2df40c0ccd435443db`, merged into `main` at
 `f03ff096d11115195ceff29f5976be74b874f86c`; SDK input: published `sdk-v2.4.0`
 `core-source`, source commit `6106fa3639cbcc28f78a1ded8de2707de019f4d3`,

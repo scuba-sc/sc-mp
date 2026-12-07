@@ -9,11 +9,12 @@ own pace; sc-offline does not ship it.
 
 ## Status
 
-Development code. **It has not been run in game.** Windows/Linux CI covers the plugin, synthetic
-session lifecycle and the relay process. Session authority and receipts remain process-rooted
-and volatile: durable recovery, native game authority and in-game co-presence are not validated.
-The plugin uses only sco-core public
-headers and requires the host to positively admit an offline session.
+Development preview for the Core SDK 2.5.0 line, not a published 2.5.0 release.
+**Not run in game.** Windows and Linux CI build and test the loaded plugin with
+synthetic SDK services and the relay with synthetic clients and loopback UDP.
+The separate rules host has its own headless regression lane. None of those
+checks proves two-PC LAN/VPN play, native game authority or durable recovery.
+The plugin uses public sco-core headers and requires positive offline admission.
 
 ## Layout
 
@@ -34,6 +35,17 @@ Initialize the Core submodule before the first build. CMake packages the plugin'
 development SDK and, on Windows and Linux, the relay's `core-source` kit. Both come from the same
 Core commit. Configure does not download releases.
 
+The current Core checkout reports SDK `2.5.0` (`2.5.0-dev.1`), with
+`sdk-v2.5.0-rc.1` as a candidate target, not a published tag. The game pack is
+`0.8.1`, verified separately by Core on game build `4.10.200.58746`; that is not
+gameplay evidence for sc-mp. This plugin uses API 1.x (currently 1.1).
+Core's separate ABI 2 / Platform 3.0 work does not qualify this plugin for ABI 2.
+The published stable baselines remain
+[Core SDK 2.4.0](https://github.com/scuba-sc/sco-core/releases/tag/sdk-v2.4.0) and
+[sc-offline 0.7.7](https://github.com/scuba-sc/sc-offline/releases/tag/v0.7.7).
+The published pre-releases are Core `sdk-v2.4.1-rc.1` and sc-offline
+`v0.8.0-rc.1`/`v0.8.0-rc.2`; they are not inputs to this development build.
+
 ```
 git submodule update --init
 cmake -S . -B build
@@ -48,9 +60,10 @@ and checks the standalone relay and module manifest. Windows also runs `sco-plug
 and the authenticated loopback and Windows staging tests.
 
 For cross-repository development, pass `-DSCO_CORE_DIR=<clean-core-checkout>` or set the
-`SCO_CORE_DIR` environment variable. A nonempty CMake setting takes precedence. Reconfigure
-after changing the override. The SDK version and development kit coordinate are read from
-that checkout; ABI and service checks still apply.
+`SCO_CORE_DIR` environment variable. A nonempty CMake setting takes precedence.
+Reconfigure after changing the override. SDK and development versions are read
+from the selected Core source and are informational; compatibility still depends
+on the plugin API, required service contracts, and the session protocol.
 
 To advance the pin, run `python tools/update_core.py` (Core `origin/main`), or supply
 `--rev <commit-or-branch>`. It prints the old and new coordinates and regenerates both kits;
@@ -70,6 +83,11 @@ before starting a session. The generation is separate from binary and SDK versio
 [protocol instructions](plugins/multiplayer/README.md). What a relay must meet: [CONTRIBUTING.md](CONTRIBUTING.md).
 Background: [docs/relay-roadmap.md](docs/relay-roadmap.md). Not run in game.
 
+Offline mode does not depend on a declared or reachable remote peer. The launcher
+still requires a proven firewall sandbox; the game reaches the relay at its
+LAN/private VPN address, not by opening the game to public peers. The relay
+operator's `allowed_addresses` controls the relay's own source filter only.
+
 Current single-player, listen-host, relay-only, and future authoritative-server boundaries are
 summarized in [docs/session-modes.md](docs/session-modes.md).
 
@@ -83,9 +101,9 @@ how it looks in game is left to testers. Rules and limits: [plugins/multiplayer/
 
 ## Local rules host (development)
 
-The rules adapter connects to a separate same-PC rules host from the Multiplayer panel.
-It does not change co-presence or turn ordinary player chat into mode input.
-See the [local controls and test gates](plugins/multiplayer/sc_bridge/README.md).
+The rules adapter connects to a separate same-PC rules host using rules protocol v1
+from the Multiplayer panel. It does not change co-presence or turn ordinary player
+chat into mode input. See the [local controls and test gates](plugins/multiplayer/sc_bridge/README.md).
 No rules placement, movement or cleanup has been verified in game.
 
 ## Licence

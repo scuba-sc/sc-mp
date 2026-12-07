@@ -1,11 +1,14 @@
 # Build ADR 0003: Build SDK kits from the Core gitlink
 
+Status: **Current on the SDK 2.5.0 development line**; not a published release.
+
 **Decision:** sc-mp builds the development SDK and the relay's `core-source` kit from
 `external/sco-core`, the one Core source pin. The submodule tracks Core `main`; a
 normal build does not fetch or update it. CMake reads `sdk/VERSION` and
 `DEVELOPMENT_VERSION`, builds both profiles with Core's `sdk/package.py --development`,
-and verifies the generated inventories before using either kit. The host ABI is defined
-by Core's headers, not by the development package number.
+and verifies the generated inventories before using either kit. Those versions
+identify the build; the ABI is defined by Core's headers, and the co-presence
+wire protocol is its own contract.
 
 Developers may set `SCO_CORE_DIR` to a clean local checkout. `tools/update_core.py`
 advances the pinned checkout and regenerates the kits. CI tests the committed gitlink;
