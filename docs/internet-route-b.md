@@ -114,6 +114,10 @@ Credits are not queue slots and do not change either forwarding queue cap.
 The gateway paces each peer's writes to the fixed relay separately. A link
 that resumes after a stall cannot dump its waiting frames into the relay's
 fan-out in one batch.
+The public gateway socket also requests bounded kernel send headroom for
+healthy peers when one egress queues packets. The OS may clamp this request;
+the gateway's `listening` event reports the effective `send_buffer_bytes`.
+This is socket-wide, not another application queue or a WAN guarantee.
 
 The application drops data it still owns at the 250 ms deadline and counts
 those discards in `drop_expired`. It hands Quinn a fragment only when Quinn's

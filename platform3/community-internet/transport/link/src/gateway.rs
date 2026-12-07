@@ -10,7 +10,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use quinn::{Connection, ConnectionError, Endpoint, Incoming, SendStream};
+use quinn::{Connection, ConnectionError, Endpoint, EndpointConfig, Incoming, SendStream, ServerConfig};
 use route_b_wire::{
     emit, forward, read_control, write_control, Failure, Metrics, Reply, Request, MIN_QUIC_DATAGRAM,
 };
@@ -19,6 +19,7 @@ use route_b_wire::{LabPath, LabPathPhase};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use socket2::SockRef;
 use subtle::ConstantTimeEq;
 use tokio::{
     net::UdpSocket,
@@ -38,6 +39,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(750);
 const RELAY_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
+// Kernel packet accounting includes each packet's metadata and allocation, not just its payload.
+// Reserve shared socket headroom even though each connection owns only one Quinn fragment.
+const GATEWAY_SEND_BUFFER: usize = 1024 * 1024;
 const METRICS_PERIOD: Duration = Duration::from_secs(1);
 const REFUSAL_PERIOD: Duration = Duration::from_secs(1);
 const ACTIVITY_PERIOD: Duration = Duration::from_millis(250);
@@ -901,6 +905,17 @@ async fn shutdown_signal() -> Result<(), Failure> {
     }
 }
 
+fn bind_gateway(tls: ServerConfig, listen: SocketAddr) -> io::Result<(Endpoint, usize)> {
+    let udp = std::net::UdpSocket::bind(listen)?;
+    let socket = SockRef::from(&udp);
+    socket.set_send_buffer_size(GATEWAY_SEND_BUFFER)?;
+    // OS limits may clamp the request. Report the effective size, not the requested value.
+    let send_buffer = socket.send_buffer_size()?;
+    let runtime = quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+    let endpoint = Endpoint::new(EndpointConfig::default(), Some(tls), udp, runtime)?;
+    Ok((endpoint, send_buffer))
+}
+
 pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
     let config = Config::load(&path)?;
     let relay_passphrase = passphrase(&config.relay_passphrase_file)?;
@@ -909,7 +924,7 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
     let key = decode_secret(std::str::from_utf8(&key_file).map_err(|_| Failure::Configuration)?.trim())?;
     let tls = crate::tls::gateway_config(&config.certificate, &config.private_key)?;
     let audit = Audit::open(&config.audit_log, key)?;
-    let endpoint = Endpoint::server(tls, config.listen).map_err(|_| Failure::Configuration)?;
+    let (endpoint, send_buffer_bytes) = bind_gateway(tls, config.listen).map_err(|_| Failure::Configuration)?;
     let port = endpoint.local_addr().map_err(|_| Failure::Configuration)?.port();
     let mut gateway = Gateway {
         leases: Vec::with_capacity(config.max_players),
@@ -920,7 +935,7 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
         next_peer: 1,
     };
     let mut pending = Pending::default();
-    emit(json!({"event": "listening", "port": port}));
+    emit(json!({"event": "listening", "port": port, "send_buffer_bytes": send_buffer_bytes}));
     let result = gateway.service(&endpoint, &mut pending).await;
     pending.tasks.abort_all();
     let stopped = gateway.stop(result.as_ref().err().copied()).await;
