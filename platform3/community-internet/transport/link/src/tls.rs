@@ -16,7 +16,8 @@ use x509_parser::{certificate::X509Certificate, prelude::FromDer, time::ASN1Time
 const ALPN: &[u8] = b"sco-route-b/1";
 const TLS_FILE_LIMIT: u64 = 64 * 1024;
 const INITIAL_WINDOW_BYTES: u64 = 12_000;
-const INITIAL_RTT: Duration = Duration::from_millis(125);
+pub(crate) const HANDSHAKE_BUDGET: Duration = Duration::from_secs(4);
+const INITIAL_RTT: Duration = Duration::from_millis(175);
 
 fn datagram_controller() -> Arc<quinn::congestion::BbrConfig> {
     let mut bbr = quinn::congestion::BbrConfig::default();
@@ -53,8 +54,9 @@ fn transport(incoming_control: bool) -> Arc<quinn::TransportConfig> {
     ack.ack_eliciting_threshold(7u32.into())
         .reordering_threshold(7u32.into());
     config
-        // Start probing sooner than the general Internet default, without racing the 200 ms
-        // design path. Quinn uses observed RTTs once acknowledgement arrives.
+        // Before any RTT sample, Quinn's PTO starts at 3 * INITIAL_RTT and doubles.
+        // The 0.525, 1.575 and 3.675 s probe slots leave a probe after a short link
+        // startup blackout, without sending the first retry before a shaped Initial can drain.
         .initial_rtt(INITIAL_RTT)
         // Delay variation can reorder more than three packets on the busy fan-out path.
         // Avoid a reverse-leg ACK for every reordered packet; the ACK delay remains bounded.

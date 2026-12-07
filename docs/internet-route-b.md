@@ -112,13 +112,22 @@ fixed-relay direction starts with up to 512 burst credits for simultaneous
 membership traffic. Each authenticated player direction has up to 128 burst
 credits to absorb the corresponding control and ACK traffic. Credits do not
 change the unauthenticated admission limits or either forwarding queue cap.
-The gateway staggers fresh authorized Joins to spread their membership and
-roster bursts. Each admitted player gets its own clock slot without waiting on
-another player's link. Resumes do not wait for this stagger.
+Fast fresh Joins can be staggered by up to 60 ms per slot, less the measured
+link RTT, to spread membership and roster bursts. Slots never wait for another
+player's link. Resumes and slower paths do not wait for a slot. The gateway
+gives a full relay-to-player queue up to 4 ms to drain before reading the next
+loopback packet. It does not grow that queue or hold up another peer.
 The public gateway socket also requests bounded kernel send headroom for
 healthy peers when one egress queues packets. The OS may clamp this request;
 the gateway's `listening` event reports the effective `send_buffer_bytes`.
 This is socket-wide, not another application queue or a WAN guarantee.
+
+Pinned TLS dial is bounded by four seconds per initial operation (shared
+across DNS answers), inside the five-second helper Join budget. The gateway
+allows four seconds from receipt of an Initial for the TLS handshake. Before
+the first RTT sample, Quinn backs off from a 525 ms probe timeout, giving
+Initial probe slots near 0.525, 1.575 and 3.675 seconds. There is no second
+application Join, early token transmission or protocol fallback.
 
 The application drops data it still owns at the 250 ms deadline and counts
 those discards in `drop_expired`. It hands Quinn a fragment only when Quinn's
@@ -155,7 +164,9 @@ restricted; never put a token on the command line.
 
 Versioned redacted NDJSON on stderr uses integer `v: 1`. Events include
 `listening` (`port`), `ready` (`resumed`, tunnel authorized, not player-ready),
-`state` (`state`), `failure` (`reason` and `message`), and `counters`. Counter
+`state` (`state`), `failure` (`reason` and `message`), and `counters`. A fresh
+Join reports a `join_setup` outcome and separates the pinned dial time from
+authorization time, when available. These durations do not include Core Join. Counter
 records identify a process-local `peer` and `stage` (`udp_to_quic` or
 `quic_to_udp`) and include cumulative `rx_datagrams`, `tx_datagrams`,
 `drop_full`, `drop_expired`, `drop_invalid`, `drop_transport`,

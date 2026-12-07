@@ -430,6 +430,20 @@ def relay_profile_negative(lab):
     print("Route B: non-stock loopback relay profile refused before bind", flush=True)
 
 
+def initial_probe_after_blackout(lab, gateway, gateway_port):
+    with closing(udp()) as core, Gate(gateway_port) as gate:
+        gate.block()
+        invite = lab.invite("initial-blackout", gate.port)
+        with lab.player("initial blackout", invite, core.getsockname()[1]) as player:
+            require(gate.dropped.wait(2), "initial blackout did not intercept a packet")
+            # The old 125 ms estimator sends its last admissible Initial probe
+            # at (0.375 + 0.750 + 1.500) s, before this impairment is lifted.
+            time.sleep(3.10)
+            gate.restore()
+            player.event("ready", seconds=2, resumed=False)
+            gateway.event("ready", resumed=False)
+
+
 def admission_negatives(lab, gateway_port):
     with closing(udp()) as local, closing(udp()) as silent:
         source, unused = local.getsockname()[1], silent.getsockname()[1]
@@ -682,6 +696,10 @@ def run(relay, core, link, probe):
                                      f"max_players = 2\nport = {relay_port}\nannounce_interval_ms = 1000\n")
         with Child("stock relay", [relay, "--loopback", relay_config], relay=True) as real_relay:
             real_relay.event("relay_ready")
+            setup = lab.gateway_config("initial", endpoint(relay_port), "initial-audit.ndjson")
+            with lab.gateway("initial gateway", setup) as gateway:
+                initial_probe_after_blackout(lab, gateway, lab.port(gateway))
+            lab.secrets_absent((lab.root / "initial-audit.ndjson").read_text(encoding="utf-8"))
             config = lab.gateway_config("gateway", endpoint(relay_port), "gateway-audit.ndjson")
             with lab.gateway("gateway", config) as gateway:
                 gateway_port = lab.port(gateway)

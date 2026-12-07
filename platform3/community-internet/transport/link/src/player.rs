@@ -172,7 +172,18 @@ impl Remote<'_> {
         self.invite.check_expiry().map_err(Refused)?;
         let now = Instant::now();
         let deadline = deadline.min(now + JOIN_TIMEOUT);
-        let conn = self.dial(deadline.min(now + Duration::from_secs(4))).await?;
+        let dial = self.dial(deadline.min(now + tls::HANDSHAKE_BUDGET)).await;
+        let dial_done = Instant::now();
+        let conn = match dial {
+            Ok(conn) => conn,
+            Err(error) => {
+                if ticket.is_none() {
+                    emit(json!({"event": "join_setup", "outcome": "dial_failed",
+                                "dial_ms": (dial_done - now).as_millis()}));
+                }
+                return Err(error);
+            }
+        };
         if !conn.max_datagram_size().is_some_and(|size| size >= MIN_QUIC_DATAGRAM) {
             conn.close(CLOSE_ABORT.into(), b"");
             return Err(Refused(Failure::VersionMismatch));
@@ -192,6 +203,12 @@ impl Remote<'_> {
                 Reply::Refused { reason } => Err(Refused(reason)),
             }
         }).await;
+        if ticket.is_none() {
+            let setup = if matches!(&outcome, Ok(Ok(_))) { "ready" } else { "authorization_failed" };
+            emit(json!({"event": "join_setup", "outcome": setup,
+                        "dial_ms": (dial_done - now).as_millis(),
+                        "authorization_ms": dial_done.elapsed().as_millis()}));
+        }
         match outcome {
             Ok(Ok((terminal, ticket, relay_passphrase))) => Ok(Active { conn, terminal, ticket, relay_passphrase }),
             result => {
