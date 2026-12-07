@@ -386,6 +386,13 @@ pub async fn forward(
     let production = variant == "off";
     #[cfg(not(feature = "lab-diagnosis"))]
     let production = true;
+    // Concurrent Core membership updates create bursts in both directions (including return
+    // ACKs). Credits are per authenticated connection; the host fans out to all players.
+    let (out_burst, in_burst) = match (production, relay_fanout) {
+        (false, _) => (64, 64), // Historical diagnostic variants.
+        (true, false) => (128, 512),
+        (true, true) => (512, 128),
+    };
     #[cfg(feature = "lab-diagnosis")]
     let freshness = match variant {
         "deadline1rtt" => conn.rtt().clamp(Duration::from_millis(25), Duration::from_secs(1)),
@@ -394,7 +401,7 @@ pub async fn forward(
     };
     let mut path = Path {
         outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(conn)?,
-        fragments: Reassembly::new(now, production && !relay_fanout), metrics,
+        fragments: Reassembly::new(now, in_burst), metrics,
         #[cfg(feature = "lab-diagnosis")]
         lab: (variant != "off").then(|| Box::new(LabForward::new(conn, udp_reply_timeout.is_some(), now))),
         #[cfg(feature = "lab-diagnosis")]
@@ -408,7 +415,7 @@ pub async fn forward(
         path.inbound.freshness = freshness;
         path.fragments.diagnose_with_freshness(freshness);
     }
-    let mut rate = Rate::new(now, production && relay_fanout);
+    let mut rate = Rate::new(now, out_burst);
     let mut seq = 0u64;
     let mut awaiting_reply: Option<Instant> = None;
     // Use one extra byte so an oversized UDP datagram cannot pass the 1,400-byte check even on
@@ -670,7 +677,7 @@ mod tests {
             let metrics = Metrics::default();
             let mut path = Path {
                 outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(&conn).unwrap(),
-                fragments: Reassembly::new(now, false), metrics: &metrics,
+                fragments: Reassembly::new(now, 64), metrics: &metrics,
                 #[cfg(feature = "lab-diagnosis")]
                 lab: None,
                 #[cfg(feature = "lab-diagnosis")]

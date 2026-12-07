@@ -109,8 +109,9 @@ still authenticates and interprets messages and owns all retries.
 
 The limiter refills at 256 datagrams/s per peer per direction. The trusted
 fixed-relay direction starts with up to 512 burst credits for simultaneous
-membership traffic; player-originated traffic still has 64 burst credits.
-Credits are not queue slots and do not change either forwarding queue cap.
+membership traffic. Each authenticated player direction has up to 128 burst
+credits to absorb the corresponding control and ACK traffic. Credits do not
+change the unauthenticated admission limits or either forwarding queue cap.
 The gateway staggers fresh authorized Joins to spread their membership and
 roster bursts. Each admitted player gets its own clock slot without waiting on
 another player's link. Resumes do not wait for this stagger.
