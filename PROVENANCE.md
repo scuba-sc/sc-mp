@@ -36,6 +36,11 @@ outside-contribution rights below.
 under GPL-3.0-only. It references the public Core and sc-mp contracts and
 RFC 9221; it includes no third-party implementation or game material.
 
+The original AI-assisted path design (`docs/design/community-internet-path.md`)
+and its reference cases (`qualification/platform3/community-internet/path-design/path_policy.py`
+and `qualification/platform3/community-internet/path-design/test_path_cases.py`)
+are contributed under GPL-3.0-only. They contain no third-party or game material.
+
 `platform3/community-internet/transport/` contains the original AI-assisted
 player, gateway and shared wire code, manifest, separately identified
 development probe, lock and [dependency notices](platform3/community-internet/transport/THIRD_PARTY_NOTICES.md).

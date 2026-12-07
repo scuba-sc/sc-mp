@@ -7,18 +7,20 @@ import unittest
 from path_policy import Evidence, Relay, Tunnel, assess
 
 
-JOIN = Evidence(
+FIRST = "launch-one"
+NEXT = "launch-two"
+SETUP = Evidence(
     offline_admitted=True,
     source="invite",
-    join_consent=True,
+    consent_for=FIRST,
     invite_current=True,
-    helper_live=True,
+    live_helper=FIRST,
+    verified_helper=FIRST,
     socket_open=True,
-    handoff_verified=True,
 )
-TUNNEL = Tunnel(True, True, "player", 1, 1, 2)
-RELAY = Relay(1, "relay", 2, True)
-CONNECTED = replace(JOIN, tunnel=TUNNEL, relay=RELAY)
+TUNNEL = Tunnel(FIRST, True, True, "player", 1, 1, 2)
+RELAY = Relay(FIRST, 1, "relay", 2, True)
+CONNECTED = replace(SETUP, handoff_for=FIRST, tunnel=TUNNEL, relay=RELAY)
 
 
 class PathCases(unittest.TestCase):
@@ -29,7 +31,7 @@ class PathCases(unittest.TestCase):
     def test_admission_and_selection(self):
         cases = (
             ("ordinary offline start", Evidence(offline_admitted=True), (True, "none", "offline")),
-            ("no consent", replace(CONNECTED, join_consent=False), (True, "none", "no_consent")),
+            ("no consent", replace(CONNECTED, consent_for=None), (True, "none", "no_consent")),
             ("refused sandbox", replace(CONNECTED, offline_admitted=False), (False, "none", "sandbox_refused")),
             ("unknown sandbox", replace(CONNECTED, offline_admitted=None), (False, "none", "sandbox_refused")),
             ("unknown directory data", replace(CONNECTED, source="directory"), (True, "none", "unknown_source")),
@@ -39,17 +41,19 @@ class PathCases(unittest.TestCase):
                 self.assert_decision(evidence, expected)
 
     def test_local_socket_alone_grants_neither_a_public_dial_nor_co_presence(self):
-        unverified = replace(JOIN, handoff_verified=False)
-        self.assert_decision(unverified, (True, "none", "handoff_unverified"))
-        # Even cached remote success cannot substitute for a verified local peer.
+        unverified = replace(SETUP, verified_helper=None)
+        self.assert_decision(unverified, (True, "none", "helper_unverified"))
+        # An open socket plus a verified gateway does not prove the local pair.
         self.assert_decision(
-            replace(unverified, tunnel=TUNNEL, relay=RELAY), (True, "none", "handoff_unverified")
+            replace(SETUP, tunnel=TUNNEL, relay=RELAY), (True, "none", "handoff_unverified")
         )
 
     def test_readiness_requires_independent_tunnel_and_membership_proof(self):
         stages = (
-            (JOIN, (True, "dial", "verify_gateway")),
-            (replace(JOIN, tunnel=TUNNEL), (True, "forward_core", "verify_relay")),
+            (SETUP, (True, "dial", "verify_gateway")),
+            (replace(SETUP, handoff_for=FIRST), (True, "dial", "verify_gateway")),
+            (replace(SETUP, tunnel=TUNNEL), (True, "none", "handoff_unverified")),
+            (replace(SETUP, tunnel=TUNNEL, handoff_for=FIRST), (True, "forward_core", "verify_relay")),
             (replace(CONNECTED, relay=replace(RELAY, current_player_seat=False)), (True, "forward_core", "await_roster")),
             (CONNECTED, (True, "co_presence", "joined")),
         )
@@ -77,11 +81,19 @@ class PathCases(unittest.TestCase):
     def test_helper_loss_preserves_offline_play_and_restart_needs_fresh_join(self):
         self.assert_decision(CONNECTED, (True, "co_presence", "joined"))
         # Loss must take effect even if socket and remote observations lag.
-        self.assert_decision(replace(CONNECTED, helper_live=False), (True, "none", "helper_unavailable"))
-        restarted = replace(JOIN, join_consent=False, handoff_verified=False)
-        self.assert_decision(restarted, (True, "none", "no_consent"))
-        self.assert_decision(replace(restarted, join_consent=True), (True, "none", "handoff_unverified"))
-        self.assert_decision(JOIN, (True, "dial", "verify_gateway"))
+        self.assert_decision(replace(CONNECTED, live_helper=None), (True, "none", "helper_unavailable"))
+        # The successor may use the same socket tuple; only its incarnation changed.
+        restarted = replace(CONNECTED, live_helper=NEXT)
+        self.assert_decision(restarted, (True, "none", "stale_consent"))
+        consented = replace(restarted, consent_for=NEXT)
+        self.assert_decision(consented, (True, "none", "helper_unverified"))
+        verified = replace(consented, verified_helper=NEXT)
+        self.assert_decision(verified, (True, "dial", "verify_gateway"))
+        authorized = replace(verified, tunnel=replace(TUNNEL, helper=NEXT))
+        self.assert_decision(authorized, (True, "none", "handoff_unverified"))
+        handed_off = replace(authorized, handoff_for=NEXT)
+        self.assert_decision(handed_off, (True, "forward_core", "verify_relay"))
+        self.assert_decision(replace(handed_off, relay=replace(RELAY, helper=NEXT)), (True, "co_presence", "joined"))
 
     def test_revocation_or_sandbox_loss_invalidates_previously_ready_path(self):
         self.assert_decision(CONNECTED, (True, "co_presence", "joined"))

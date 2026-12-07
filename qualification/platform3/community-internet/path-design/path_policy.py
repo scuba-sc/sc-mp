@@ -14,6 +14,7 @@ class Permission(Enum):
 
 @dataclass(frozen=True)
 class Tunnel:
+    helper: str
     pinned_identity: bool
     player_authorized: bool
     role: str
@@ -24,6 +25,7 @@ class Tunnel:
 
 @dataclass(frozen=True)
 class Relay:
+    helper: str
     authenticated_peer: int | None
     role: str
     generation: int
@@ -35,11 +37,12 @@ class Evidence:
     # Positive host admission includes the launcher sandbox; None is unknown.
     offline_admitted: bool | None = None
     source: str | None = None
-    join_consent: bool = False
+    consent_for: str | None = None
     invite_current: bool = False
-    helper_live: bool = False
+    live_helper: str | None = None
+    verified_helper: str | None = None
     socket_open: bool = False
-    handoff_verified: bool = False
+    handoff_for: str | None = None
     tunnel: Tunnel | None = None
     relay: Relay | None = None
 
@@ -54,26 +57,30 @@ class Decision:
 def assess(evidence: Evidence) -> Decision:
     """Give the highest permission currently supported, never game authority.
 
-    The caller supplies fresh evidence for one launch. Terminal events clear
-    consent; old process, tunnel and roster observations are not reusable.
+    Helper IDs denote trusted launch incarnations, not socket addresses or
+    PIDs. A handoff observation covers the verified endpoint pair and the
+    volatile Core credential. Terminal events retire the attempt's consent.
     """
     if evidence.offline_admitted is not True:
         return Decision(False, Permission.NONE, "sandbox_refused")
     if evidence.source is None:
         return Decision(True, Permission.NONE, "offline")
-    if not evidence.join_consent:
+    if evidence.consent_for is None:
         return Decision(True, Permission.NONE, "no_consent")
     if evidence.source != "invite":
         return Decision(True, Permission.NONE, "unknown_source")
     if not evidence.invite_current:
         return Decision(True, Permission.NONE, "invite_not_current")
-    if not evidence.helper_live:
+    helper = evidence.live_helper
+    if helper is None:
         return Decision(True, Permission.NONE, "helper_unavailable")
-    if not (evidence.socket_open and evidence.handoff_verified):
-        return Decision(True, Permission.NONE, "handoff_unverified")
+    if evidence.consent_for != helper:
+        return Decision(True, Permission.NONE, "stale_consent")
+    if evidence.verified_helper != helper:
+        return Decision(True, Permission.NONE, "helper_unverified")
 
     tunnel = evidence.tunnel
-    if tunnel is None:
+    if tunnel is None or tunnel.helper != helper:
         return Decision(True, Permission.DIAL, "verify_gateway")
     if not tunnel.pinned_identity:
         return Decision(True, Permission.NONE, "gateway_identity")
@@ -81,10 +88,12 @@ def assess(evidence: Evidence) -> Decision:
         return Decision(True, Permission.NONE, "tunnel_incompatible")
     if not tunnel.player_authorized:
         return Decision(True, Permission.NONE, "invite_refused")
+    if not evidence.socket_open or evidence.handoff_for != helper:
+        return Decision(True, Permission.NONE, "handoff_unverified")
 
     # The tunnel must carry the Core handshake before co-presence is usable.
     relay = evidence.relay
-    if relay is None:
+    if relay is None or relay.helper != helper:
         return Decision(True, Permission.FORWARD_CORE, "verify_relay")
     if relay.authenticated_peer != 1 or relay.role != "relay" or relay.generation != 2:
         return Decision(True, Permission.NONE, "relay_incompatible")
