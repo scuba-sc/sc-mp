@@ -22,7 +22,7 @@ The files keep the paths they had in sc-offline, so history and patches carry ov
 
 | Path | What it is |
 | --- | --- |
-| `plugins/multiplayer/` | the plugin: `multiplayer.cpp`, `multiplayer_wire.h`, `plugin.ini`, `CMakeLists.txt`, and its own `README.md` (protocol, settings, consent) |
+| `plugins/multiplayer/` | the plugin: `multiplayer.cpp`, `multiplayer_wire.h`, the concrete `plugin.ini` source manifest, CMake's `plugin.ini.in` platform template, and its own `README.md` (protocol, settings, consent) |
 | `tools/multiplayer_workflow_test.cpp` | the module's workflow test |
 | `server/` | the Windows/Linux relay server (`sco-relay`): a program that carries a session and is never a player, with its own `README.md`, tests and checks. It shares `plugins/multiplayer/relay_wire.h` with the plugin |
 | `cmake/` | `ScoSdk.cmake` (the SDK archive) and `ScoCoreSource.cmake` (the SDK's `core-source` kit, for the relay) |
@@ -103,6 +103,13 @@ through a relay server alike. It is plain text and **not encrypted** (use a VPN,
 a player on a plugin build without it never sees it. It adds one channel, `multiplayer.chat`, and leaves protocol
 generation 2 unchanged, so the relay is the same program. **Not run in game**: only synthetic tests have run, and
 how it looks in game is left to testers. Rules and limits: [plugins/multiplayer/README.md](plugins/multiplayer/README.md#text-chat).
+
+## Local rules host (development)
+
+The rules adapter connects to a separate same-PC rules host from the Multiplayer panel.
+It does not change co-presence or turn ordinary player chat into mode input.
+See the [local controls and test gates](plugins/multiplayer/sc_bridge/README.md).
+No rules placement, movement or cleanup has been verified in game.
 
 ## Licence
 

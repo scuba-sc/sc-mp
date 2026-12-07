@@ -371,11 +371,16 @@ bool ParseConfig(std::string_view text, Settings* out, std::string* why) {
     return true;
 }
 
-bool LoadConfig(const std::string& path, Settings* out, std::string* why) {
+bool LoadConfig(const std::filesystem::path& path, Settings* out, std::string* why) {
+#ifdef _WIN32
+    std::FILE* file = _wfopen(path.c_str(), L"rb");
+#else
     std::FILE* file = std::fopen(path.c_str(), "rb");
+#endif
+    const auto pathText = [&] { return path.u8string(); };
     if (!file) {
         *why = Format("cannot open the config file '%s' (%s). Check the path, or copy server/sco-relay.example.conf "
-                      "and edit it.", path.c_str(), std::strerror(errno));
+                      "and edit it.", reinterpret_cast<const char*>(pathText().c_str()), std::strerror(errno));
         return false;
     }
     std::string text;
@@ -386,17 +391,18 @@ bool LoadConfig(const std::string& path, Settings* out, std::string* why) {
     const bool readFailed = std::ferror(file) != 0;
     std::fclose(file);
     if (readFailed) {
-        *why = Format("cannot read the config file '%s'. Check that it is a normal file you may read.", path.c_str());
+        *why = Format("cannot read the config file '%s'. Check that it is a normal file you may read.",
+                      reinterpret_cast<const char*>(pathText().c_str()));
         return false;
     }
     if (text.size() > kMaxConfigBytes) {
         *why = Format("'%s' is bigger than %zu bytes, so it is not a sco-relay config file. Check the path.",
-                      path.c_str(), kMaxConfigBytes);
+                      reinterpret_cast<const char*>(pathText().c_str()), kMaxConfigBytes);
         return false;
     }
     std::string problem;
     if (!ParseConfig(text, out, &problem)) {
-        *why = Format("%s: %s", path.c_str(), problem.c_str());
+        *why = Format("%s: %s", reinterpret_cast<const char*>(pathText().c_str()), problem.c_str());
         return false;
     }
     return true;

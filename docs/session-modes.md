@@ -58,12 +58,25 @@ authenticated but **not encrypted** (use a VPN). It is read only from verified p
 never logged or run as a command, and lasts for one session. The layout and rules are in the
 [plugin README](../plugins/multiplayer/README.md#text-chat). Not run in game; how the panel looks in game is left to testers.
 
+## Development-only rules adapter
+
+The same-PC adapter is not a fourth co-presence transport. It has its own HELLO, rules PID
+and owned entity map after normal offline admission. The Multiplayer panel has separate
+Rules controls. Only the adapter projects root positions into observed SDK zones. The
+C# and Rust hosts decide mode behavior and never hold SDK entity handles.
+
+For private shared rules across PCs, build on authenticated sender identity and ordered
+host-directed receipts as shown by [the synthetic authority consumer](adr-0005-authority-service-consumer.md).
+The loopback v1 development check is not delivery, recovery, or native game authority
+evidence for that future topology. [Local setup](../plugins/multiplayer/sc_bridge/README.md).
+
 ## Discovery, persistence, and recovery
 
-Players currently enter a numeric IPv4 address and port, or select one of up to eight locally saved
-profiles. sc-mp has no LAN browser, public directory, account service, or automatic retry. The relay
-does not advertise to an internet service. Local persistence covers configuration only; it does not
-preserve world state, peer identity, or entity ids.
+Players enter the remote server's numeric IPv4 address and port, or select one of up to eight
+locally saved profiles. Co-presence has no automatic retry, LAN browser, public directory or
+account service. Local persistence stores configuration, not world state or player identities.
+The rules adapter can re-admit on its selected loopback endpoint without retrying or extending
+the co-presence session.
 
 A minimal later discovery path should be LAN-only, opt-in, and non-authoritative: advertise a
 protocol generation, a mode label, a bounded player count, and a reachable endpoint; never advertise

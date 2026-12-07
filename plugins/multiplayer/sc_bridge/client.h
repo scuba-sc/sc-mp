@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-// ScBridge: the plugin's client for the rules host (protocol v1). The frame hook pumps its
-// one non-blocking UDP socket, so it adds no threads and does not block.
-// It deliberately does NOT replace the relay: the relay carries poses, this carries rules
-// (chat, commands, server events).
+// ScBridge: the plugin's client for the rules host (protocol v1). The frame hook pumps one non-blocking
+// UDP socket connected to the configured peer. This filters the source; it is not authentication.
+// It does not replace the relay: the relay carries co-presence, this carries mode rules.
 #include "config.h"
 #include "sc_protocol.h"
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -31,23 +31,23 @@ namespace sc::bridge {
 class Client {
 public:
     explicit Client(Config cfg) : cfg_(std::move(cfg)) {}
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
     ~Client() { Close(); }
 
     bool Start(std::string* why);
+    bool Restart(std::string* why); // replaces the source endpoint before another HELLO
     void Close();
     bool Running() const { return sock_ != SC_BRIDGE_INVALID; }
 
-    // Pump: drains up to 32 datagrams; invokes callbacks for CHAT / STATE_BAG / CLIENT_EVENT /
-    // PLAYER_STATES. Returns the number of frames handled.
+    // Drains up to 32 datagrams, dispatching valid server frames to configured callbacks.
+    // Returns the number of valid server frames, even when the corresponding callback is absent.
     struct Handlers {
         void* user = nullptr;
         void (*on_chat)(void*, const std::string& text) = nullptr;
-        // Scoped: scope 1 global, 2 player, 3 entity; id 0 for global. The payload is
-        // "scope:id:key=value", so a client keeps three bags the way KCD:MP does.
+        // "scope:id:key=value": scope 1 global (id 0), 2 player (including pid 0), 3 entity.
         void (*on_bag_scoped)(void*, int scope, uint64_t id, const std::string& key,
                               const std::string& value) = nullptr;
-        // Kept for callers that only want the value; receives scope and id via on_bag_scoped.
-        void (*on_bag)(void*, const std::string& key, const std::string& value) = nullptr;
         void (*on_event)(void*, const std::string& name, const std::string& payload) = nullptr;
         void (*on_peers)(void*, const std::vector<wire::PeerState>&) = nullptr;
         void (*on_ack)(void*, const std::string& server_line) = nullptr;
@@ -67,6 +67,7 @@ public:
     bool Chat(const std::string& text);
     bool SendEvent(const std::string& name, const std::string& payload);
     bool SendPose(double x, double y, double z);
+    bool Wake(); // empty v1 keepalive; independent of local pose availability
     // Damage: raises OnPlayerDamage / OnPlayerDeath on the server. victimKind is 'e' (a mode
     // entity, by server id) or 'p' (a player, by pid); the server's payload is
     // "victimKind:victimId:amount". Reporting is the client's job because the game's own health
@@ -76,15 +77,10 @@ public:
     const Config& Settings() const { return cfg_; }
 
 private:
-    bool SendBytes(const std::vector<uint8_t>& frame);
+    bool SendBytes(const uint8_t* frame, size_t size);
+    bool SendBytes(const std::vector<uint8_t>& frame) { return SendBytes(frame.data(), frame.size()); }
     Config cfg_;
-  public:
-    const Config& cfg() const { return cfg_; }
-  private:
     sc_bridge_sock sock_ = SC_BRIDGE_INVALID;
-    sockaddr_in ep_{};
-    bool saidHello_ = false;
-    std::string helloName_;
 };
 
 } // namespace sc::bridge

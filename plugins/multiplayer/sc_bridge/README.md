@@ -1,45 +1,50 @@
-# sc_bridge: the plugin's client for the rules host
+# Local rules IPC (development)
 
-The frame hook pumps a self-contained client for rules protocol v1. The relay
-keeps carrying poses; the bridge carries rules (chat, commands, and mode events).
+`sc-mp` still uses `sco.net` and the private-session broker for co-presence. This directory
+adds a separate, same-PC connection to an operator-supplied rules host. The host may be the
+C# reference or a compatible Rust executable. This is not a LAN transport, a security
+boundary against other same-PC programs, or the official game protocol. **Not run in game.**
 
-| File | What |
-| --- | --- |
-| `sc_protocol.h` | protocol v1 frames and 28-byte `PLAYER_STATES` records |
-| `config.h` | `bridge.enabled/host/port/password/pose_hz` parser (`key=value`, `;`/`#` comments) |
-| `client.h/.cpp` | `sc::bridge::Client`: one non-blocking UDP socket, `Hello/Chat/SendEvent/SendPose`, `Pump(handlers)` |
-| `bridge_selftest.cpp` | config parsing, wire checks, and live HELLO/chat round trip |
+## Start and use the connection
 
-## Test scope
+1. Start the selected rules host bound to `127.0.0.1`, with your desired port and no v1 password
+   for this local command path. Do not open a separate UDP port to the LAN.
+2. In an admitted offline private session, open **Multiplayer → Rules**. Enter the
+   local port and connect. **Ctrl+Alt+M** is the shortcut for `7777`. A socket opening
+   is not admission; wait for the ready state and `rules IPC handshake complete`.
+3. Enter a mode command such as `/claim` in the Rules field and send it. A local send
+   result is not a host acknowledgment. Host replies are labelled separately and
+   ordinary multiplayer chat never executes a rules command.
+4. Disconnect Rules to stop only the local link and clean up its props. To change its
+   port after the first connection, start a new private session. Leaving that session
+   also stops rules and cleans up its props.
 
-The bridge self-test exercises the config parser and wire vectors. It needs a
-running rules host for the HELLO/chat round trip. It does not establish in-game behavior.
+## Wire and game-side placement
 
-## Wiring into `multiplayer.cpp`
+The connected nonblocking UDP client uses `[u8 kind][u16 len LE][payload]`, rules kinds 1–11.
+Player records contain an i32 PID and three f64 values (28 bytes).
+`StateBag` is `scope:id:key=value` (1 global, 2 player, 3 entity) and `ClientEvent` is
+`name` followed by a newline and the mode payload. The generic consumer decodes them;
+it does not give a remote event permission to invoke an SDK command.
 
-1. Add `#include "sc_bridge/client.h"`, a `sc::bridge::Client` member, and read settings from the
-   plugin's storage under the keys above.
-2. On Host/Join activation: `client.Start(&why)` then `client.Hello(playerName)`.
-3. In the plugin's frame hook: `client.Pump(handlers)`; in `on_chat` show the text in the panel;
-   in `on_bag` update panel state; in `on_event` dispatch the mode event.
-4. When the player sends a chat line in the panel: `client.Chat(text)` (a leading `/` is a command).
-5. Optional: `client.SendPose(x,y,z)` at `pose_hz` if the server needs server-side positions
-   (ASOP proximity checks); leave it off while the relay carries poses.
+`EntitySpawn` and `EntityMove` carry rules IDs and positions in root/world metres.
+The adapter converts those positions into an observed zone and places, moves, and
+removes entities through `game.entities` under its own handle. Submission is not
+proof that an entity became visible.
 
-No sockets are opened in the plugin beyond this client's one; no threads are added.
+While ready, the adapter sends an empty `WAKE` even if the game cannot supply a pose.
+If the host stops responding, the adapter discards the old entity mapping and obtains
+fresh admission on the selected loopback port. This does not recover individual lost
+datagrams or supply authenticated LAN rules or a resumable snapshot.
 
-## Entity frames (protocol kinds 9 and 10)
+## Test separately
 
-`EntitySpawn` carries `[u64 id][f64 x][f64 y][f64 z][class]`; `EntityRemove` carries `[u64 id]`.
-`Client::Handlers` exposes `on_entity_spawn` / `on_entity_remove`. The server id is **not** a game id:
-the plugin calls `spawn_as` (spawn.entities 1.2) and remembers the returned mapping.
-Submission is not proof that the entity became visible. **Not run in game.**
+Compile `bridge_selftest.cpp` and `client.cpp` with a C++20 compiler (link `ws2_32` on Windows).
+`bridge_selftest <host> <port>` is a HELLO/chat and codec probe. Its `--rules-fixture`
+option requires a host configured for the independent wire fixture and checks callbacks
+for two actual clients, including late join and entity movement/removal. In the module
+workflow, the DLL uses the published SDK headers and synthetic services; no game is used.
+Neither check substitutes for an admitted, visible in-game run.
 
-`Decode()`'s kind ceiling is `Kind::EntityRemove`, not a literal — a hard-coded 8 silently dropped
-both frames until `bridge_selftest` caught it.
+[Session ownership and limits](../../../docs/session-modes.md)
 
-`StateBag` payloads are `scope:id:key=value` (1 global, 2 player, 3 entity), so a client keeps
-three bags the way KCD:MP does; `on_bag_scoped` receives all of it.
-
-`EntityMove` (kind 11) carries `[u64 id][f64 x][f64 y][f64 z]`; `on_entity_move` receives it and the
-plugin attempts `set_entity_transform`, retrying on later ticks while the entity or its zone is unavailable.

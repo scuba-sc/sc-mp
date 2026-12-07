@@ -77,17 +77,40 @@ is still checked. To move to a newer release, change `SCO_SDK_VERSION`, `SCO_SDK
 The program is `build/server/sco-relay` on a single-config POSIX build, or
 `build/server/Release/sco-relay.exe` with the Visual Studio generator.
 
-The current main CI runs the relay lifecycle suite on Windows and Linux, including real
+On Windows, build just the relay with
+`cmake --build build --config Release --target sco-relay`. For a per-user
+staging directory, update behavior, and foreground start/stop steps, see the
+[Windows staging kit](deploy/windows/README.md). It copies an already-built
+executable and preserves an existing config; it does not install a service or
+alter system policy.
+
+The CI workflow for this source runs the relay lifecycle suite on Windows and Linux, including real
 relay-process and loopback transport checks. These synthetic process/transport results do not
 establish two-PC LAN behavior, Windows firewall configuration, durable recovery or game acceptance.
 POSIX-only shell boundary checks remain separate.
 
 ## Run
 
+On POSIX, copy the example config, set a private passphrase (12 to 128 bytes) and `max_players`, then run:
+
 ```
-cp server/sco-relay.example.conf my.conf     # set passphrase (12 to 128 bytes) and max_players, at least
+cp server/sco-relay.example.conf my.conf
 build/server/sco-relay my.conf
 ```
+
+To validate an operator-supplied config without starting the relay, run:
+
+```
+build/server/sco-relay --check-config my.conf
+```
+
+This read-only preflight checks the same config rules used at startup and prints a short summary with the passphrase
+redacted. It opens or binds no socket, creates no Windows stop event, writes no files, and starts no server. It does
+not test reachability, firewall behavior, relay/player interoperability, or gameplay. Exit status 0 means the config
+passed validation; status 1 means it could not be read or failed validation; status 2 means the command was used
+incorrectly. Failure messages do not echo the path or config values; inspect the file locally to find the issue.
+
+On Windows, follow the [per-user staging and foreground run instructions](deploy/windows/README.md).
 
 The example file lists every setting with one comment line each. It refuses to start while the passphrase is still
 the placeholder. The server takes one seat of the session, so 15 players is the most (sco-core's limit of 16 peers
@@ -139,7 +162,9 @@ The relay tests are registered with CTest alongside the rest of sc-mp:
 | Test | What it proves |
 | --- | --- |
 | `test_server` | the unit tests: the config reader, the address rule, the wire bytes (golden vectors for `multiplayer.relay`, `multiplayer.near_up` and `multiplayer.near.<slot>`), the roster, nearby-only forwarding, the session over the kit's in-memory test network, the run loop, and a real session over loopback UDP |
-| `sco_relay_program` | the real program: how it starts, what it says for a bad config or a taken port, and that it exits 0 after SIGTERM or SIGINT |
+| `sco_relay_program` | the real POSIX CLI: config preflight redaction and behavior with an occupied port, normal startup, bad config, and clean signal shutdown |
+| `sco_relay_windows_process` | on Windows, config preflight with its UDP port already bound, then a real relay child, authenticated loopback clients, routing, and clean shutdown |
+| `sco_relay_windows_loopback` | on Windows, a loopback-only test relay checks preflight, authentication, bidirectional routing, event-driven shutdown, endpoint disappearance and port rebind; it does not establish parent-death or LAN behavior |
 | `net_boundary_checks` | that the checks below fire when they should, on altered copies of the kit's files |
 | `relay_no_game_code` | that the server and shared `plugins/multiplayer/relay_wire.h` hold no game code, and that the server touches the kit's network library in one file |
 | `relay_no_game_code_checks` | that the source gate permits the guarded Windows SDK headers only at their use sites and rejects other Windows headers or parent paths |
@@ -147,9 +172,11 @@ The relay tests are registered with CTest alongside the rest of sc-mp:
 | `relay_compiler_environment_checks` | that implicit compiler paths/options and changed CMake compiler/linker flags are rejected while standard MSVC `INCLUDE` and `LIB` paths stay within the selected compiler, Windows SDK, Visual Studio auxiliary and unit-test library, and installed .NET Framework SDK roots |
 | `relay_msvc_pragma_link` | on MSVC, that `_Pragma("comment(lib, ...)")` creates a library search record, and what the compiler reports for a macro-expanded `#pragma` name |
 | `relay_install_guard_checks` | mocked account-identity and config-path guard cases using temporary files; the installer is not executed and system accounts are not changed |
+| `relay_windows_user_stage` | uses synthetic files to check explicit replacement, config preservation, junction refusal, and rollback when an executable is locked; it does not start the relay |
 
-`test_server` and `relay_no_implicit_link_directives` run on Windows and Linux. The process and binary/link-boundary
-tests run on Linux except for `sco_relay_windows_process`, which runs on Windows.
+`test_server` and `relay_no_implicit_link_directives` run on Windows and Linux. The POSIX shell and binary/link-boundary
+checks are Linux-only. Both Windows process tests run on Windows; `relay_windows_user_stage` runs there when PowerShell
+is available. The loopback-only fixture uses the production relay executable only for `--check-config` preflight.
 
 `test_server` includes `tests/net_mem.h` from the extracted kit (a seeded lossy in-memory network); the server
 itself does not.
@@ -254,5 +281,5 @@ installer. Windows relay builds and tests are already supported.
 - `run_loop.h`, `run_loop.cpp`: one pass of the loop and the stats line.
 - `log.h`, `log.cpp`: the operator log.
 - `sco-relay.example.conf`: every setting, one comment line each.
-- `deploy/`: the install kit for Linux: `install.sh`, the systemd unit `sco-relay.service`, and its README.
+- `deploy/`: the Linux installer (`install.sh`, the systemd unit, and its README) and the Windows per-user staging kit (`windows/`).
 - `tests/`, `tools/`: the tests and the two checks above.
