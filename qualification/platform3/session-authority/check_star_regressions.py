@@ -145,10 +145,10 @@ def verify_sdk_build(paths, inputs, source):
         inputs[f"build_stamp_{role}"] = {"path": str(stamp), "sha256": sha256(stamp)}
 
 
-def read_inputs(manifest, receipt):
+def _read_input_paths(manifest, inputs):
     data = json.loads(manifest.read_text(encoding="utf-8"))
     file_roles = ("cs_host", "rust_host", "bridge", "module", "ipc_live_probe", "module_workflow", "ctest",
-                  "sdk_inventory")
+                  "sdk_inventory", "cross_host_runner", "bridge_lua_fixture", "asop_lua", "pose_smoke_lua")
     dir_roles = ("cs_source", "rust_source", "module_build")
     require(isinstance(data, dict) and set(data) == set(file_roles + dir_roles),
             f"input manifest must name {', '.join(file_roles + dir_roles)}")
@@ -160,11 +160,16 @@ def read_inputs(manifest, receipt):
         if not path.is_file():
             missing.append(f"{role}: {path}")
         else:
-            receipt["inputs"][role] = {"path": str(path), "sha256": sha256(path)}
+            inputs[role] = {"path": str(path), "sha256": sha256(path)}
     missing.extend(f"{role}: {paths[role]}" for role in dir_roles if not paths[role].is_dir())
     require(not missing, "missing input(s): " + "; ".join(missing))
     require(len(set(paths[role] for role in file_roles)) == len(file_roles),
-            "each executable or module role needs a distinct path")
+            "each file input needs a distinct path")
+    return paths
+
+
+def read_inputs(manifest, receipt):
+    paths = _read_input_paths(manifest, receipt["inputs"])
 
     for role, source in (("cs", paths["cs_source"]), ("rust", paths["rust_source"])):
         receipt["sources"][role] = {"path": str(source), "head": git(source, "rev-parse", "HEAD")}
@@ -174,7 +179,6 @@ def read_inputs(manifest, receipt):
                                 "core_gitlink": git(MP, "rev-parse", "HEAD:external/sco-core")}
 
     compatibility = paths["sdk_inventory"].with_name("COMPATIBILITY.json")
-    paths["cross_host"] = paths["cs_source"] / "tests/check_bridge_hosts.py"
     cs_host = paths["cs_host"]
     supporting = {
         "inputs_manifest": manifest,
@@ -183,10 +187,6 @@ def read_inputs(manifest, receipt):
         "source_identity_tool": identity_tool,
         "sdk_compatibility": compatibility,
         "cmake_cache": paths["module_build"] / "CMakeCache.txt",
-        "cross_host_runner": paths["cross_host"],
-        "bridge_lua_fixture": paths["cs_source"] / "tests/rules_flow.lua",
-        "asop_lua": paths["cs_source"] / "modes/asop.lua",
-        "pose_smoke_lua": paths["cs_source"] / "modes/posedsmoke.lua",
         "cs_managed_host": cs_host.with_suffix(".dll"),
         "cs_dependencies": cs_host.with_suffix(".deps.json"),
         "cs_runtime_config": cs_host.with_suffix(".runtimeconfig.json"),
@@ -200,9 +200,12 @@ def read_inputs(manifest, receipt):
 
 
 def cross_host(paths, vectors, record, scratch):
-    run_harness([paths["cross_host"], "--cs-host", paths["cs_host"],
-                 "--rust-host", paths["rust_host"], "--bridge", paths["bridge"]], record, cwd=scratch,
-                timeout=75, env={**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(scratch))})
+    run_harness([paths["cross_host_runner"], "--cs-host", paths["cs_host"],
+                 "--rust-host", paths["rust_host"], "--bridge", paths["bridge"],
+                 "--bridge-lua-fixture", paths["bridge_lua_fixture"],
+                 "--asop-lua", paths["asop_lua"], "--pose-smoke-lua", paths["pose_smoke_lua"]],
+                record, cwd=scratch, timeout=75,
+                env={**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(scratch))})
     require(record["process_exit"] == 0, f"cross-host runner exited {record['process_exit']}")
     lines = record["output"].splitlines()
     headers = [i for i, line in enumerate(lines) if line.startswith("-- ") and line.endswith(": C++ consumer --")]

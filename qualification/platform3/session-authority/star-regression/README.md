@@ -4,7 +4,7 @@ These Windows loopback regressions qualify the two implementations of the rules 
 
 ## Run the reviewed replay
 
-Use Python 3.11+, Git, and CTest. Build the C# and Rust implementations of the rules host from separate source checkouts. Keep the C# apphost beside its Release runtime files. The checker invokes the supplied C# checkout's loopback harness against both executables and the C++ self-test. The harness owns the test modes and synthetic placement frames; no game exports are needed.
+Use Python 3.11+, Git, and CTest. Build the C# and Rust implementations of the rules host from separate source checkouts. Keep the C# apphost beside its Release runtime files. Supply a trusted Python loopback harness and the three authored Lua fixtures as separate manifest inputs. No fixture is looked up relative to either source checkout, and no game exports are needed.
 
 The original replay used sc-mp `d27cee95`, which includes reviewed baseline `74ce84ef`. To run a fresh build, initialize `external/sco-core` and configure sc-mp with `-DSC_MP_BUILD_RELAY=OFF -DSC_MP_BUILD_TESTS=ON -DSCO_BRIDGE_SELFTEST=ON`. Build the Release targets `sc-offline-multiplayer`, `sc-bridge-selftest`, `ipc-live-probe`, and `multiplayer-module-test`. Supply the `SHA256SUMS` from the extracted SDK used by that build; keep its `COMPATIBILITY.json` beside it. Keep build outputs, manifests and receipts outside the source trees. The checker does not build, fetch, or download anything.
 
@@ -22,11 +22,23 @@ Write a JSON manifest. Paths are relative to the manifest or absolute; these are
   "module_workflow": "build/mp/plugins/multiplayer/Release/multiplayer-module-test.exe",
   "ctest": "tools/cmake/bin/ctest.exe",
   "sdk_inventory": "build/mp/_sdk/core-revision/inventory-digest/sdk-kit/SHA256SUMS",
+  "cross_host_runner": "path/to/loopback-harness.py",
+  "bridge_lua_fixture": "path/to/bridge-fixture.lua",
+  "asop_lua": "path/to/asop-fixture.lua",
+  "pose_smoke_lua": "path/to/pose-fixture.lua",
   "cs_source": "path/to/csharp/source",
   "rust_source": "path/to/rust/source",
   "module_build": "build/mp"
 }
 ```
+
+The harness is run from a scratch directory with `--cs-host`, `--rust-host`,
+`--bridge`, `--bridge-lua-fixture`, `--asop-lua`, and `--pose-smoke-lua`.
+It must use the supplied fixture files for the two host runs and emit the
+diagnostics described below. If an existing harness expects fixtures from its
+own checkout, supply an adapter that accepts these arguments and uses these
+files. The checker hashes the harness and each fixture under its manifest role
+before starting any replay.
 
 ```powershell
 python -B qualification/platform3/session-authority/check_star_regressions.py --inputs "$env:STAR_INPUTS" --receipt "$env:STAR_RECEIPT"
@@ -46,7 +58,7 @@ Keep this receipt separate from historical STAR receipts and later candidate ABI
 
 | File | Source | License |
 | --- | --- | --- |
-| `../check_star_regressions.py` | sc-mp P3-MP-003 checker adapted from the owner's STAR headless loopback runner; invokes the existing host harness without copying it | GPL-3.0-only |
+| `../check_star_regressions.py` | sc-mp P3-MP-003 checker adapted from the owner's loopback qualification runner; invokes an operator-supplied harness against explicit inputs | GPL-3.0-only |
 | `vectors.json` | Authored expectations from the reviewed sc-mp bridge and loaded-module checks and the C# host harness | GPL-3.0-only |
 | `README.md` | Original P3-MP-003 operator and evidence-scope notes | GPL-3.0-only |
 | `test_checker.py` | Authored negative regressions for the qualification checker | GPL-3.0-only |
