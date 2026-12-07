@@ -28,12 +28,14 @@ not a choice to copy its implementation or promise feature parity.
    consent, operator setup and rollback, two-player co-presence, and cleanup
    after leaving or losing the host. Keep synthetic and native evidence
    separate. This milestone is not an internet-play claim or a release.
-2. **Design and qualify an explicit, unlisted internet join.** The recommended
-   route is a separate client process carrying an authenticated, encrypted
-   connection to a chosen community endpoint. The game would use a local
-   handoff and stay inside its firewall sandbox. Qualify that separation and
-   public transport independently, using owned endpoints before any trial.
-   The owner has not selected or approved an internet route or rollout.
+2. **Design and lab-qualify Route B: explicit, unlisted internet join.** The
+   owner selected [Route B](internet-route-b.md) on 2026-12-06 for design and lab
+   qualification only. A separate helper connects to the chosen community
+   gateway over an authenticated, encrypted connection; the game's only Route B
+   endpoint is same-PC loopback. Direct public game egress remains deferred.
+   LAN/VPN remains the current private path. No public service is authorized,
+   and no wider playtest proposal precedes measured lab evidence for join,
+   reconnect, tail latency, jitter, and queue and drop behavior.
 3. **Consider optional discovery later.** A browser could help players find
    community servers, but it would not join for them or replace consent.
    Unlisted join must work without it; offline play needs neither. A directory

@@ -30,6 +30,12 @@ adds shared queue/payload limits, rejection accounting, and fail-closed receive.
 The repository GPL license applies; this attribution does not settle the pending
 outside-contribution rights below.
 
+## Route B design
+
+`docs/internet-route-b.md` is an original, AI-assisted design contributed
+under GPL-3.0-only. It references the public Core and sc-mp contracts and
+RFC 9221; it includes no third-party implementation or game material.
+
 ## Outside contributions
 
 Code from anyone other than the maintainer is recorded here when it lands, under the terms in
