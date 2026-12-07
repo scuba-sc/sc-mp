@@ -1,8 +1,8 @@
 # Installing sco-relay on a Linux server
 
 This folder is the install kit for the relay server described in [../README.md](../README.md). One command builds the
-relay from this repository, installs it on a plain Linux machine and runs it. The relay is for a LAN or a VPN: it drops
-every address outside them (see [Who can join](#who-can-join)). This project runs no relays and keeps no list of them, so
+relay from this repository, installs it on a plain Linux machine and runs it. The relay defaults
+to loopback/private sources and has its own address filter (see [Who can join](#who-can-join)). This project runs no relays and keeps no list of them, so
 the kit helps you run your own for your own players.
 
 Windows has a separate non-elevated, per-user file staging kit; see [windows/README.md](windows/README.md). It does not
@@ -124,8 +124,10 @@ guarantee.
    are required. On Debian and Ubuntu it installs missing tools with `apt-get`; other
    distributions report missing tools and stop.
 4. **Builds only the relay** from the checked copy with Unix Makefiles. The installer
-   fetches the exact Core gitlink from the initialized local submodule into its private
+   fetches the exact Core gitlink from the initialized local submodule into its temporary
    build directory and packages the source kit there. No release assets are downloaded.
+   The SDK 2.5.0 development labels identify that build; match the relay and clients'
+   co-presence wire generation, not the SDK version label.
 5. **Installs** the program, the account and the config (the table below).
 6. **Tells you** where the passphrase is, which UDP port to open, and who can join. It never prints the passphrase.
 7. **Runs it.** With systemd running, it enables the service so that it comes back after a reboot, and starts it (a second
@@ -161,20 +163,19 @@ network your players use (your LAN, or your VPN), never for the whole internet. 
 
 ## Who can join
 
-The relay applies the LAN rule of [CONTRIBUTING.md](../../CONTRIBUTING.md) (guardrail 2) through the kit's `ScopedTransport`:
-it answers loopback and the private ranges, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `169.254.0.0/16`, and drops
-every datagram from any other address. That has a plain consequence for a rented server:
+By default the relay accepts loopback and private IPv4 sources (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16` and `169.254.0.0/16`). Keep it on a LAN
+or put the server and players on a private VPN (for example, WireGuard using
+`10.x.x.x`) and have players join its VPN address.
 
-- A server reached over its public address, with players connecting from their home internet addresses, **does not work**.
-  The relay drops those addresses, and the players' own sc-offline blocks every public address too (found by reading its
-  source, not run in game).
-- Put the server and the players on a **VPN whose addresses are private** (a WireGuard network, for example, with addresses in
-  `10.x.x.x`), and have the players join the server's VPN address.
-- If your VPN uses other addresses, name them in `allowed_addresses` in the config (each range `/8` or narrower), then restart
-  the relay. The relay then accepts them; what the players' game does with them is the next point.
-- The relay's `allowed_addresses` setting does not set the players' game policy. Current sc-offline source includes
-  shared `100.64.0.0/10` in its network ranges, but its product still refuses native startup. The relay's filter and
-  synthetic tests therefore do not establish that a game client can host or join through this range.
+The operator can add source IPv4 ranges with `allowed_addresses` and restart
+the relay. Each entry is `/8` or narrower, so a particular home public IPv4
+works as a `/32`; if the ISP changes it, update the rule or use a stable VPN.
+These are relay-side settings, not exceptions to sc-offline's game firewall.
+Missing, skipped or unreachable peers do not prevent offline mode when the
+launcher can establish its firewall sandbox. From the game use the relay's
+LAN or private VPN address. A relay-side filter or synthetic test does not prove
+an in-game join.
 
 Traffic is signed with the passphrase but **not encrypted**. Players who need privacy use a VPN, as for the rest of the traffic.
 

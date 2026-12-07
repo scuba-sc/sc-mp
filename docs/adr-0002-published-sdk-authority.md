@@ -1,9 +1,8 @@
 # ADR 0002 — Published-SDK synthetic authority experiment
 
-Status: **HISTORICAL PARTIAL — 2026-10-30 scratch experiment, not product
-integration approval**. The pins and results below describe that isolated
-experiment, not the current sc-mp SDK consumption. For builds, see
-[build ADR 0003: Core from source](adr/0003-core-from-source.md).
+Status: **Historical partial experiment (2026-10-30)**, not product integration
+approval. The pins and results below belong to that isolated published-SDK
+experiment. [Build ADR 0003](adr/0003-core-from-source.md) governs current builds.
 
 ## Exact inputs
 

@@ -2,7 +2,7 @@
 
 A small server for the `multiplayer` plugin. It hosts one sco.net session that players join and passes their
 messages on to each other. It is **not a player**: it gets no ghost, holds no game code and no world, and the
-plugin's roster message (`multiplayer.relay`) says so. It is for a LAN or a VPN.
+plugin's roster message (`multiplayer.relay`) says so. Players use the relay's LAN or private VPN address from the game.
 
 **Not run in game.** What is tested is the server itself: unit tests, the real program, real UDP on loopback, and
 the boundary checks below. No test ran it together with the game. A green CI run is a build and a synthetic test.
@@ -41,10 +41,10 @@ These are the six rules of [CONTRIBUTING.md](../CONTRIBUTING.md), "Guardrails an
    accept datagrams from, and send to, any address.
 3. **No unauthenticated remote commands between peers.** Traffic is authenticated with the passphrase but not
    encrypted. Players who need privacy connect through a VPN. The server reads no command from a player.
-4. **Public SDK surface only.** The server is built from the published SDK's `core-source` kit, downloaded and
-   hash-checked by [cmake/ScoCoreSource.cmake](../cmake/ScoCoreSource.cmake). It uses `Core`, `udp::Socket` and
-   `ScopedTransport` and the wire constants of the kit's network headers, in one file (see
-   [The sco-core boundary](#the-sco-core-boundary)). Nothing of the kit is copied into this repository.
+4. **Public SDK surface only.** The server builds from the development `core-source` kit
+   packaged from the selected Core checkout. It uses `Core`, `udp::Socket`, `ScopedTransport`,
+   and the kit's network wire constants in one file (see [The sco-core boundary](#the-sco-core-boundary)).
+   Nothing of the kit is copied into this repository.
 5. **The relay is never a player.** It is peer 1 of its session, registers no player channel, and sends
    `multiplayer.relay`, whose roster lists the players only.
 6. **Evidence.** The tests are synthetic. "Not run in game" stays true until a recorded in-game run says otherwise.
@@ -65,7 +65,8 @@ The relay builds by default on Windows and Linux; use `-DSC_MP_BUILD_RELAY=OFF` 
 Configure packages `core-source` from the same checked-out Core commit as the plugin SDK
 and builds only its network library and the platform UDP and scope sources. The game pack
 and Core's own tests remain off. No release assets are downloaded. Use the pinned submodule
-or the shared `SCO_CORE_DIR` override described in [Build](../README.md#build).
+or the shared `SCO_CORE_DIR` override described in [Build](../README.md#build). The SDK 2.5.0
+development version identifies the source build; it does not replace the session wire contract.
 
 The program is `build/server/sco-relay` on a single-config POSIX build, or
 `build/server/Release/sco-relay.exe` with the Visual Studio generator.
@@ -126,8 +127,9 @@ checks the copy as a safeguard against common mistakes (it refuses symbolic link
 user who ran `sudo`, and files writable by everyone or by a group that is not root's or the owner's private group; it
 does not defend against someone who already controls your copy, so run it only from a copy you trust). Then it installs the
 missing build tools (on Debian and Ubuntu; elsewhere it names them), builds only the copy's relay with the default Unix
-Makefiles generator from the pinned SDK download (it makes no other network call), and installs it as
-`/usr/local/bin/sco-relay` with an account of its own. It makes `/etc/sco-relay/sco-relay.conf` (mode 0640, owner root,
+Makefiles generator and the recorded Core commit available in the initialized local submodule.
+It downloads no SDK release assets and installs the result as `/usr/local/bin/sco-relay`
+with an account of its own. It makes `/etc/sco-relay/sco-relay.conf` (mode 0640, owner root,
 group `sco-relay`) with a fresh random passphrase that it never prints and keeps when you run it again. With systemd it
 starts the relay as a service that comes back after a reboot and returns. Without systemd the same command stays in the
 foreground as the relay (Ctrl+C or SIGTERM stops it, exit 0), after printing the command for starting it again later.
@@ -136,17 +138,16 @@ foreground as the relay (Ctrl+C or SIGTERM stops it, exit 0), after printing the
 - **Passphrase.** The `passphrase =` line of `/etc/sco-relay/sco-relay.conf`. Give it to your players.
 - **Port.** UDP 64091 (the `port` setting). Open it in your firewall for your LAN or VPN network only; the installer
   changes no firewall.
-- **Who can join.** The LAN rule (guardrail 2) applies: the relay drops every address except loopback and the private
-  ranges. A rented server reached over public addresses therefore needs a VPN whose addresses are private, or
-  `allowed_addresses` naming the ranges the players come from. The relay's allow list is separate from sc-offline's
-  plugin and admission policy. Current sc-offline source includes shared `100.64.0.0/10` in its network ranges, but its
-  product still refuses native startup; neither that source policy nor relay tests establish that players can host or
-  join in game. See the admission and activation status in the multiplayer README.
+- **Who can join.** The relay accepts loopback and private source addresses by default.
+  Its `allowed_addresses` adds source IPv4 ranges of `/8` or narrower; a known home
+  public IPv4 can be listed as `/32`. This only changes the relay's filter. To keep
+  the game off the public internet, reach the relay through your LAN or private VPN
+  address. A missing, skipped, or unreachable peer does not stop offline mode
+  when the firewall sandbox is proven. See [client policy and evidence](../plugins/multiplayer/README.md#explicit-lan-host-policy).
 
-No container image is shipped. **Not run on a real VM. Not run in game.** The kit was run from a committed copy in fresh
-`ubuntu:24.04` and `debian:12` containers and in an `ubuntu:24.04` container running systemd: install, start, a join with
-the generated passphrase, stop, start again, a second install that keeps the passphrase, and (with systemd) a restart of
-the container with the enabled service coming back.
+No container image is shipped. The contributor's [earlier container trial](deploy/README.md#evidence)
+records install, start, authenticated join, and restart behavior before the current source-build
+changes. This is historical installer evidence. **Not run on a real VM. Not run in game.**
 
 ## Tests
 

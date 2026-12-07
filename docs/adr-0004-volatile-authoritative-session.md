@@ -1,7 +1,9 @@
 # ADR 0004 — volatile authoritative entity session
 
-Status: local prototype; acceptance and exact inputs are recorded in the accompanying
-[runbook](handoff/2026-10-31-authoritative-session.md). Not run in game.
+Status: **Historical local prototype (2026-10-31)**. The accompanying
+[runbook](handoff/2026-10-31-authoritative-session.md) records its exact synthetic
+inputs and acceptance. It is not relay/game authority or durable recovery evidence.
+Current builds follow [Build ADR 0003](adr/0003-core-from-source.md). Not run in game.
 
 ## Decision
 

@@ -22,10 +22,10 @@ fallback. Host source retains the inactive old implementation for later cleanup.
 - The intended host-owned G13 broker policy is **loopback-only with no startup
   socket**. Admission requires positively certified offline session, no EAC,
   blocked official network and the right process. Unknown/online/EAC refuses;
-  admission loss and owner unload close the session. The current product hard-
-  disables native activation, so this broker policy is not presently reachable
-  from the game. It authenticates joins, bounds peers/messages/rates and audit-
-  logs its lifecycle without credentials when the native path is available.
+  admission loss and owner unload close the session. On an eligible development
+  host, the broker authenticates joins, bounds peers/messages/rates and records
+  lifecycle events without credentials. This does not establish native activation
+  on a particular installation.
 - Passphrase minimum is 12 bytes. The panel masks input with the additive
   `SCO_WIDGET_PASSWORD` flag; remembering defaults false. Leave clears the
   plugin's current credential. Masking is display protection, not encrypted
@@ -70,27 +70,21 @@ required for LAN; the broker accepts only a numeric private local interface and
 missing/truncated inputs and implicit LAN expansion refuse. Use the appropriate
 local interface and reciprocal peer policy on each instance. Default/unset is
 127.0.0.1 only. `SC_OFFLINE_MULTIPLAYER=off` disables the host broker while the
-plugin can still expose status. Legacy `multiplayer_allow` CIDR ranges are not
-imported into the broker's bind/peer policy. They do participate in current
-shell firewall admission evidence, but they do not enable native activation.
-Existing launcher firewall allowances are not broker policy or a guarantee of
-reachability. Actual interface/firewall behavior still requires owner Windows
-acceptance.
+plugin can still expose status. The launcher's `multiplayer_allow` controls
+firewall exceptions, not the broker's exact bind/peer settings or session
+consent. Both policies must permit the traffic.
 
-**Admission and activation status** (source reading only; not run in game). An earlier README revision referred
-to sc-offline `96686b9` and sco-core `844e136`; its claim that a configured
-`100.64.0.0/10` range forces `officialNetwork=Unknown` is stale. At sc-offline
-`e0ed7dba102b3463b04e02af1ff49a2addabe7ea`, `PrivateRange` explicitly includes
-the shared `100.64.0.0/10` range, the launcher accepts it as a configured range,
-and admission evidence includes that set in its firewall-coverage calculation.
-See [`private_network_ranges.h`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/src/private_network_ranges.h#L1-L19),
-[`launcher.cpp`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/launcher/launcher.cpp#L198-L235)
-and [`admission_evidence.h`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/src/admission_evidence.h#L494-L515).
-This is admission evidence, not proof that multiplayer can start: the same source hard-codes
-[`NativeActivationAvailable()` to `false`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/src/native_activation_policy.h#L1-L8),
-and [`docs/status.md`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/docs/status.md#L57-L68)
-states that native startup remains refused and no session has been run for this candidate. The plugin's LAN policy
-above does not activate a host, and neither these source readings nor synthetic tests establish game-host readiness.
+**Development-line admission.** The Rust launcher keeps supported private/VPN
+entries in `multiplayer_allow` (such as `100.64.0.0/10`) and skips public or invalid
+entries individually. The C++ launcher clears the entire list if any entry is
+unsupported or invalid, so even the valid entries in a mixed list do not get
+firewall exceptions. Neither behavior blocks offline mode when the launcher
+can establish the firewall sandbox, and neither requires a reachable peer.
+Use the peer or relay's LAN/private VPN address from the game. The relay's
+`allowed_addresses` cannot open the game firewall. Native activation also
+requires the host's retained-composition and stop contracts. An admitted
+launch, a synthetic session, and a successful in-game session are separate
+evidence. Not run in game.
 
 ## Co-presence, not shared simulation
 
@@ -208,10 +202,10 @@ player name in any of them):
 `multiplayer.status` and the panel add `via relay server (not a player), slot S, nearby-only off` once a
 roster has been read.
 
-**Not run in game.** The workflow test, the relay-join test (synthetic game providers on a real
-`sco::net::Core` joining a real sco-relay over loopback UDP) and the Windows build are the only evidence;
-no real game, EAC, admission collector or LAN was involved. What the production shell's admission check reads on a
-real PC is not known from here; "Admission and activation status" above is from reading the source only.
+**Not run in game.** The loaded-module workflow uses synthetic SDK services.
+The relay-join test uses synthetic game providers on a real `sco::net::Core`
+joining a real sco-relay over loopback UDP. Windows and Linux CI do not establish
+two-PC LAN/VPN reachability, native admission collection or gameplay.
 
 ## Text chat
 
@@ -355,15 +349,14 @@ as described above. `multiplayer-motion-test --track-tests` runs only these buff
 
 ## Tester cases (all **not run in game**)
 
-These are future owner tests. The current product's native preflight refuses startup before plugins load, so none of the
-Host/Join scenarios below is presently runnable from the game. A change to firewall evidence, the relay, or a synthetic
-provider does not enable native activation. When an owner-reviewed native path exists, run these checks and report
-what `mod.log` says.
+These are future in-game acceptance checks. Use a native host with the required
+contracts and a proven firewall sandbox. Neither a green relay build nor a
+synthetic provider shows that the game admitted the session.
 
 1. Start the game with the module installed and do nothing: no `[multiplayer]` line, no socket, **Join**
    has not been pressed.
-2. After native activation is available, change EAC or firewall evidence after startup and verify Host/Join are refused or
-   the active session closes. Current source says native activation is unavailable, so this test has not been run.
+2. After native activation, change admission evidence in an owner-controlled test and verify
+   Host/Join are refused or the active session closes if admission is lost.
 3. In a shell that grants admission: **Join**. Expect `join request accepted: waiting for the session (0)`,
    then within the server's announce interval `relay server found: ...` and `joined relay server as peer P in slot S (generation G): ...`.
 4. Two players on the server: each sees one ghost, the panel lists one other player, and the server is not in the list.
@@ -379,17 +372,17 @@ what `mod.log` says.
 
 ## Build/install and evidence boundary
 
-The plugin uses the Core development SDK from the pinned submodule or a `SCO_CORE_DIR`
-override. It requires G13, G3, retained widgets and the public spawn headers; it does not
-use private host headers. Initialize the submodule from the repo root before building.
+Build against the Core source at `external/sco-core` or use the optional
+`SCO_CORE_DIR` override described in [Build](../../README.md#build). SDK version
+labels are informational, not a substitute for the plugin API and service
+contracts (G13, G3, retained widgets, and the public spawn headers).
 
 ```
-cmake -S plugins/multiplayer -B build-multiplayer -G Ninja \
-  -DSCO_CORE_DIR="$PWD/external/sco-core" \
-  -DSCO_WORKFLOW_TESTS=ON
-cmake --build build-multiplayer --target multiplayer-module-test
-ctest --test-dir build-multiplayer -R '^multiplayer-module-workflow$' -V
-cmake --install build-multiplayer --component multiplayer --prefix stage
+git submodule update --init
+cmake -S plugins/multiplayer -B build-multiplayer -DSCO_WORKFLOW_TESTS=ON
+cmake --build build-multiplayer --config Release
+ctest --test-dir build-multiplayer -C Release -R '^multiplayer-module-workflow$' -V
+cmake --install build-multiplayer --config Release --component multiplayer --prefix stage
 ```
 
 `plugin.ini` remains a concrete Windows-compatible manifest for tools that inspect the source
@@ -411,7 +404,6 @@ otherwise; no published CI job pretends to ship it without the contract.
 The fixture loads the actual independent module with synthetic public providers,
 checks no auto-host/join, Host/Join consent and credential bounds/masking/defaults,
 exact storage keys, refusal, owned ghost messages/transform/despawn, leave and
-reload. Core separately exercises the real authenticated backend/broker through
-a synthetic transport. Neither proves real Windows/GPU/render/input, admission
-collection, LAN reachability, native unload/fault cleanup or gameplay. Those are
-**NOT VERIFIED**; no full suite or actual game/network session was run here.
+reload. Core separately exercises the authenticated backend/broker through a
+synthetic transport. Neither proves native admission collection, two-PC LAN/VPN
+reachability, rendering, native unload/fault cleanup or gameplay.

@@ -1,8 +1,9 @@
 # Session modes and backend boundary
 
-This note separates the current co-presence implementation from the broader multiplayer backend
-work. sc-mp consumes the published sco-core SDK and keeps the relay and player protocol on the same
-generation. The current implementation is protocol generation 2. It has not been run in game.
+This note separates co-presence from authoritative gameplay. The plugin and
+relay [build from Core source](adr/0003-core-from-source.md) on the SDK 2.5.0
+development line. Those build versions are informational; the plugin and relay
+must agree on multiplayer protocol generation 2. **Not run in game.**
 
 ## Modes
 
@@ -17,6 +18,12 @@ The plugin status command and panel report the current topology from the existin
 state, local peer id, and authenticated host protocol role. A player-hosted session is described as
 co-presence with local game state; a relay-announced host is described as message forwarding. These
 labels report the protocol contract, not in-game verification.
+
+Remote peers never block offline mode. The launcher has to establish the game
+firewall sandbox regardless of whether a peer is configured or reachable.
+The relay's `allowed_addresses` is independent of that sandbox. Use the LAN or
+private VPN address from the game; a relay-side rule for a public source is not
+a game-side firewall exception.
 
 ## Existing service boundaries
 
@@ -60,15 +67,16 @@ never logged or run as a command, and lasts for one session. The layout and rule
 
 ## Development-only rules adapter
 
-The same-PC adapter is not a fourth co-presence transport. It has its own HELLO, rules PID
-and owned entity map after normal offline admission. The Multiplayer panel has separate
-Rules controls. Only the adapter projects root positions into observed SDK zones. The
-C# and Rust hosts decide mode behavior and never hold SDK entity handles.
+The same-PC adapter is not a fourth co-presence transport. It speaks rules
+protocol v1 with its own HELLO, rules PID and owned entity map after normal
+offline admission. The Multiplayer panel has separate Rules controls. Only the
+adapter projects root positions into observed SDK zones. The rules host decides
+mode behavior and never holds SDK entity handles.
 
-For private shared rules across PCs, build on authenticated sender identity and ordered
-host-directed receipts as shown by [the synthetic authority consumer](adr-0005-authority-service-consumer.md).
-The loopback v1 development check is not delivery, recovery, or native game authority
-evidence for that future topology. [Local setup](../plugins/multiplayer/sc_bridge/README.md).
+For private shared rules across PCs, the [synthetic authority consumer](adr-0005-authority-service-consumer.md)
+demonstrates authenticated sender identity and ordered host-directed receipts.
+The headless rules protocol v1 regressions do not establish delivery, recovery,
+or native game authority for that future topology. [Local setup](../plugins/multiplayer/sc_bridge/README.md).
 
 ## Discovery, persistence, and recovery
 

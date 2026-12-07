@@ -21,7 +21,7 @@ boundary against other same-PC programs, or the official game protocol. **Not ru
 
 ## Wire and game-side placement
 
-The connected nonblocking UDP client uses `[u8 kind][u16 len LE][payload]`, rules kinds 1–11.
+Rules protocol v1 uses `[u8 kind][u16 len LE][payload]`, with frame kinds 1–11.
 Player records contain an i32 PID and three f64 values (28 bytes).
 `StateBag` is `scope:id:key=value` (1 global, 2 player, 3 entity) and `ClientEvent` is
 `name` followed by a newline and the mode payload. The generic consumer decodes them;
@@ -42,9 +42,11 @@ datagrams or supply authenticated LAN rules or a resumable snapshot.
 Compile `bridge_selftest.cpp` and `client.cpp` with a C++20 compiler (link `ws2_32` on Windows).
 `bridge_selftest <host> <port>` is a HELLO/chat and codec probe. Its `--rules-fixture`
 option requires a host configured for the independent wire fixture and checks callbacks
-for two actual clients, including late join and entity movement/removal. In the module
-workflow, the DLL uses the published SDK headers and synthetic services; no game is used.
-Neither check substitutes for an admitted, visible in-game run.
+for two actual clients, including late join and entity movement/removal. The
+loaded-module workflow uses the Core development SDK and synthetic services;
+the [separate headless regressions](../../../qualification/platform3/session-authority/star-regression/README.md)
+exercise explicitly supplied rules hosts over loopback. None proves an admitted,
+visible in-game run.
 
 [Session ownership and limits](../../../docs/session-modes.md)
 
