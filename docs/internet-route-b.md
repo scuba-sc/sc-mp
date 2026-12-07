@@ -114,6 +114,20 @@ a stalled path reopens. It is not counted as an application discard. This is
 a bound on queued data, not a guarantee of no late delivery; it does not
 bound time in OS socket buffers or on the network.
 
+The tuning candidate uses Quinn's stock BBR controller and packet pacer on
+both ends, starting with the same 12,000-byte congestion window as the
+original Cubic path. It keeps the one-fragment handoff bound and the
+application freshness deadline. The controller changes how fast data can
+leave, not which traffic is authorized. The more persistent sending seen in
+the delay lab can increase actual on-path drops and contention; a healthy
+local queue is not by itself proof of better network behavior. See the
+[paired lab results](lab/route-b-lab-results.md).
+
+Poses and chat still use the same opaque Core wire tunnel. The diagnosis
+showed that replacing queued poses alone did not restore pose delivery, and
+moving chat to an ordered QUIC stream could lengthen its tail under burst
+loss. There is no second reliability layer in this candidate.
+
 The congestion regression holds a real Quinn path closed until the application
 deadline passes, then opens it. Application expiry accounting must be exact,
 at most the one fragment already in Quinn may arrive late, and a fresh
@@ -165,6 +179,13 @@ relay restart, new gateway epoch, expired lease, explicit Leave, local admission
 loss or revocation ends the attempt. Any fresh session requires explicit Join.
 A relay seat may remain occupied until Core's existing timeout if no clean
 Leave arrived; do not recycle it based on a crashed helper's claim.
+
+An explicit helper stop ends forwarding and attempts the existing QUIC
+Leave, then gives all local Quinn endpoints a single shared 750 ms to drain.
+A helper exit is not proof of remote Leave delivery. On a heavily delayed
+or disconnected path, the gateway and relay still enforce their existing
+lease and seat timeouts.
+
 If the gateway refuses a resume because its lease is no longer available, the
 helper stops and tells the player to Join again. It never falls back to a fresh
 admission. A bad proof for the current lease is refused separately.

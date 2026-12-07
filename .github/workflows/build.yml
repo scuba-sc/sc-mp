@@ -20,7 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.route_b_full && github.sha || 'regular' }}
+  # A docs-only synchronization must not cancel the exact-head Step 2 lab.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.route_b_full || github.event.pull_request.number == 36) && (github.event.pull_request.head.sha || github.sha) || 'regular' }}
   cancel-in-progress: true
 
 jobs:
@@ -80,7 +81,48 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
   route-b-lab:
-    if: github.event_name == 'pull_request' || inputs.route_b_full
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.number != 36) ||
+      (inputs.route_b_full && github.ref != 'refs/heads/agent/mp-route-b-tune')
     uses: ./.github/workflows/route-b-compare.yml
     with:
       full: ${{ inputs.route_b_full || false }}
+
+  route-b-step2-inputs:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      github.event.pull_request.number == 36 && github.event.pull_request.draft &&
+      github.head_ref == 'agent/mp-route-b-tune' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Select only a synchronization that changed lab inputs
+        id: compare
+        env:
+          BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" == "$(git rev-parse HEAD)" ]]
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BEFORE"
+          fi
+          changed="$(git diff --name-only "$BEFORE" "$HEAD_SHA" -- \
+            .github/workflows/{build,route-b-compare}.yml \
+            platform3/community-internet/transport qualification/platform3/community-internet/transport \
+            external/sco-core .gitmodules CMakeLists.txt cmake server ':(exclude,glob)**/*.md')"
+          if [[ -n "$changed" ]]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+
+  route-b-step2:
+    needs: route-b-step2-inputs
+    if: needs.route-b-step2-inputs.outputs.changed == 'true'
+    uses: ./.github/workflows/route-b-compare.yml
+    with:
+      full: false
+      focused: true

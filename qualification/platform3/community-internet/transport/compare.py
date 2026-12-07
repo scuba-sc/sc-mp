@@ -16,6 +16,11 @@ from baseline import (Child, COUNTS, NS, PLAYER_PORT_BASE, PORT, PROFILES, check
                       digest, duration, run_case, wait_until)
 SHARDS = 10
 REPETITIONS = range(1, 6)
+FOCUSED = (
+    ((3, "clean", 1), (3, "rtt200", 1), (3, "burst5", 1)),
+    *(((15, profile, 1),) for profile in ("clean", "rtt80", "rtt200", "random5", "burst3", "burst5", "reorder", "slow")),
+)
+TEARDOWN_GRACE_S = 8
 
 GATEWAY_PORT = 64300
 HELPER_PORT = 64400
@@ -54,7 +59,15 @@ class Status(Child):
             raise RuntimeError(f"{self.path.stem}: exit {self.proc.returncode}: {failure.get('reason', 'no failure reason')}")
 
     def summary(self):
-        self.poll()
+        if self.read.closed:
+            # A censored lane has already cleaned up its children. Read the final status,
+            # including any emitted during cleanup, rather than treating it as absent.
+            self.records.clear()
+            with self.path.open(encoding="utf-8") as source:
+                self.read = source
+                self.poll()
+        else:
+            self.poll()
         rows = {}
         status_loss = dict(dropped_lifecycle=0, dropped_counters=0)
         for r in self.records:
@@ -72,6 +85,7 @@ class Status(Child):
         return {"counters": list(rows.values()),
                 "status_loss": status_loss,
                 "failure_status": [r for r in self.records if r["event"] == "failure"],
+                "stopped": any(r["event"] == "state" and r.get("state") == "stopped" for r in self.records),
                 "resume_count": sum(r["event"] == "ready" and r.get("resumed") is True for r in self.records)}
 
 
@@ -82,7 +96,11 @@ class Candidate:
         self.lab_variant = getattr(args, "lab_variant", None)
         self.lab_env = ({"PATH": os.environ["PATH"], "ROUTE_B_LAB_VARIANT": self.lab_variant}
                         if self.lab_variant is not None else None)
-        self.lab_teardown = {} if self.lab_variant is not None else None
+        self.teardown = {}
+        self.lab_teardown = self.teardown if self.lab_variant is not None else None
+        self.processes = {}
+        self.finished = {}
+        self.qualification = getattr(args, "qualification", False)
         self.dir = scratch / "link"
         self.dir.mkdir(mode=0o700)
         os.chown(self.dir, topology.uid, topology.gid)
@@ -126,6 +144,7 @@ class Candidate:
     def start_gateway(self, observed):
         self.gateway = Status(self.top, self.top.relay, "gateway", self.output, self.stack,
                               self.link, "gateway", "--config", self.config, env=self.lab_env)
+        self.processes["gateway"] = self.gateway
         observed.processes["gateway"] = self.gateway.proc.pid
         def listening():
             self.gateway.require_live()
@@ -147,6 +166,7 @@ class Candidate:
         helper = Status(self.top, self.top.players[player], label, self.output, self.stack,
                         self.link, "player", "--invite-file", invite, "--local-port", str(self.port(player)),
                         "--local-peer-port", str(PLAYER_PORT_BASE + player), env=self.lab_env)
+        self.processes[label] = helper
         self.active[player] = (label, helper)
         observed.processes[label] = helper.proc.pid
 
@@ -162,30 +182,16 @@ class Candidate:
             return not pending
         wait_until(authorize_then_join, 10, "authorized candidate tunnels")
 
-    @staticmethod
-    def finish_status(child, deadline):
-        try:
-            exit_code = child.proc.wait(timeout=max(0, deadline - time.monotonic()))
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            # Keep the completed workload; don't undo the shaping to make shutdown pass.
-            child.proc.kill()
-            exit_code = child.proc.wait(timeout=5)
-            timed_out = True
-        result = child.summary()
-        result["teardown_deadline_exceeded"] = timed_out
-        return exit_code, result
-
-    def stop_lab_group(self, group, exits):
+    def stop_group(self, group, exits):
         # Like the stock harness, signal all helpers together, then allow the
         # gateway its own grace period after the helper phase completes.
         phase_started = time.monotonic_ns()
-        original_deadline = phase_started + 8 * NS
+        original_deadline = phase_started + TEARDOWN_GRACE_S * NS
         pending = dict(group)
         for label, child in group:
             at = time.monotonic_ns() if child.proc.poll() is None else None
-            self.lab_teardown[label] = {"sigterm_at_ns": at, "original_deadline_ns": original_deadline,
-                                        "teardown_deadline_exceeded": False}
+            self.teardown[label] = {"sigterm_at_ns": at, "original_deadline_ns": original_deadline,
+                                    "teardown_deadline_exceeded": False}
             if at is not None:
                 child.proc.send_signal(signal.SIGTERM)
 
@@ -195,7 +201,7 @@ class Candidate:
                     code = child.proc.poll()
                     if code is not None:
                         exits[label] = code
-                        self.lab_teardown[label].update(exit_code=code, exit_observed_at_ns=time.monotonic_ns())
+                        self.teardown[label].update(exit_code=code, exit_observed_at_ns=time.monotonic_ns())
                         del pending[label]
                 checked_at = time.monotonic_ns()
                 if not pending or checked_at >= deadline:
@@ -204,49 +210,92 @@ class Candidate:
 
         checked_at = collect_until(original_deadline)
         for label in pending:
-            self.lab_teardown[label].update(teardown_deadline_exceeded=True,
-                                            original_deadline_checked_at_ns=checked_at)
+            self.teardown[label].update(teardown_deadline_exceeded=True, original_deadline_checked_at_ns=checked_at)
         if pending and self.lab_variant == "stop-probe":
             extended_deadline = phase_started + 30 * NS
             for label in pending:
-                self.lab_teardown[label]["extended_deadline_ns"] = extended_deadline
+                self.teardown[label]["extended_deadline_ns"] = extended_deadline
             collect_until(extended_deadline)
         for label, child in pending.items():
-            self.lab_teardown[label]["sigkill_at_ns"] = time.monotonic_ns()
+            self.teardown[label]["sigkill_at_ns"] = time.monotonic_ns()
             child.proc.kill()
         for label, child in pending.items():
             exits[label] = child.proc.wait(timeout=5)
-            self.lab_teardown[label].update(exit_code=exits[label], exit_observed_at_ns=time.monotonic_ns())
-        return {label: {**child.summary(),
-                        "teardown_deadline_exceeded": self.lab_teardown[label]["teardown_deadline_exceeded"]}
-                for label, child in group}
+            self.teardown[label].update(exit_code=exits[label], exit_observed_at_ns=time.monotonic_ns())
+        for label, child in group:
+            metrics = self.read_status(child) if self.qualification else child.summary()
+            status = {**metrics, **self.teardown[label]}
+            status["exit_reason"] = exit_reason(exits[label], status)
+            self.finished[label] = status
+            if not status.get("counters") and not (self.qualification or self.lab_variant is not None):
+                raise RuntimeError(f"{label}: no transport counters")
 
     def stop(self, exits):
-        if self.lab_variant is not None:
-            stats = self.stop_lab_group(list(self.active.values()), exits)
-            stats.update(self.stop_lab_group([("gateway", self.gateway)], exits))
-            for label, (code, summary) in self.retired.items():
-                exits[label] = code
-                stats[label] = summary
-            return stats
-        deadline = time.monotonic() + 8
-        for _, helper in self.active.values():
-            if helper.proc.poll() is None:
-                helper.proc.send_signal(signal.SIGTERM)
-        stats = {}
-        for label, helper in self.active.values():
-            exits[label], stats[label] = self.finish_status(helper, deadline)
-            if not stats[label]["counters"]:
-                raise RuntimeError(f"{label}: no transport counters")
-        self.gateway.proc.send_signal(signal.SIGTERM)
-        exits["gateway"], stats["gateway"] = self.finish_status(self.gateway, time.monotonic() + 8)
-        if not stats["gateway"]["counters"]:
-            raise RuntimeError("gateway emitted no transport counters")
+        self.stop_group(list(self.active.values()), exits)
+        self.stop_group([("gateway", self.gateway)], exits)
+        stats = self.finished
         # Expected fault termination is evidence, not a hidden CI pass or a lost process lifetime.
         for label, (code, summary) in self.retired.items():
             exits[label] = code
-            stats[label] = summary
+            stats[label] = {**summary, "retired_after_fault": True, "exit_code": code,
+                            "exit_reason": exit_reason(code, summary)}
         return stats
+
+    @staticmethod
+    def read_status(child):
+        try:
+            return child.summary()
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {"status_error": exception_record(exc)}
+
+    def censored(self):
+        result = dict(self.finished)
+        for label, child in self.processes.items():
+            if label in result:
+                continue
+            code = child.proc.poll()
+            status = {**self.teardown.get(label, {}), **self.read_status(child)}
+            result[label] = {**status, "exit_code": code,
+                             "exit_reason": exit_reason(code, status), "cleanup": "censored"}
+        return result
+
+
+def observed_joins(output, players):
+    ready = []
+    for player in range(1, players + 1):
+        path = output / f"p{player}.log"
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8", errors="replace") as source:
+            if any(len(parts) == 3 and parts[0] == "ready" and parts[2] == "1"
+                   for parts in (line.split(maxsplit=3) for line in source)):
+                ready.append(player)
+    return ready
+
+
+def exit_reason(code, status):
+    if status.get("teardown_deadline_exceeded"):
+        return "teardown_deadline_exceeded"
+    terminal = next((r["reason"] for r in reversed(status.get("failure_status", []))
+                     if r.get("reason") and not r.get("retrying")), None)
+    if terminal:
+        return terminal
+    if code is None:
+        return "exit_not_observed"
+    if code < 0:
+        return f"signal_{-code}"
+    return "stopped" if code == 0 and status.get("stopped") else f"exit_{code}"
+
+
+def exception_record(exc):
+    row = {"exception": type(exc).__name__}
+    if isinstance(exc, subprocess.CalledProcessError):
+        return {**row, "detail": f"{Path(exc.cmd[0]).name} exited {exc.returncode}", "returncode": exc.returncode}
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return {**row, "detail": f"{Path(exc.cmd[0]).name} timed out after {exc.timeout:.2f} s"}
+    if isinstance(exc, OSError):
+        return {**row, "detail": exc.strerror, "errno": exc.errno}
+    return {**row, "detail": str(exc)}
 
 
 def schedule():
@@ -271,15 +320,48 @@ def args_for_job():
     for flag in ("relay", "player", "link", "probe"):
         parser.add_argument(f"--{flag}", type=lambda p: str(Path(p).resolve(strict=True)), required=True)
     parser.add_argument("--shard", type=int, choices=range(SHARDS), required=True)
-    parser.add_argument("--full", action="store_true", help="run the selected sequential shard of the five-repeat matrix")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full", action="store_true", help="run the selected sequential shard of the five-repeat matrix")
+    mode.add_argument("--focused", action="store_true", help="run the selected production-screening shard")
+    parser.add_argument("--qualify-full", action="store_true", help="retain all measurements in the gated full matrix")
     parser.add_argument("--head", required=True)
     parser.add_argument("--core", required=True)
     parser.add_argument("--runner", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.qualify_full and not args.full:
+        parser.error("--qualify-full requires --full")
+    if args.focused and args.shard >= len(FOCUSED):
+        parser.error("no focused cells on the selected shard")
+    args.qualification = args.focused or args.qualify_full
     if os.geteuid() or int(os.environ.get("SUDO_UID", "0")) <= 0 or int(os.environ.get("SUDO_GID", "0")) <= 0:
         parser.error("run with sudo from an unprivileged user on a disposable Linux runner")
     return args
+
+
+def observe_case(args, output, profile, variant, seconds):
+    candidate = None
+    issues = [] if args.qualification else None
+
+    def capture_candidate(*parts):
+        nonlocal candidate
+        candidate = Candidate(*parts)
+        return candidate
+
+    try:
+        result = run_case(args, output, profile, variant, seconds, capture_candidate, issues)
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        result = {"status": "failed", **exception_record(exc)}
+        if args.qualification:
+            try:
+                result["observed_ready_players"] = observed_joins(output, args.players)
+            except OSError as read_error:
+                result["join_evidence_error"] = exception_record(read_error)
+        if args.qualification and candidate is not None:
+            result["candidate"] = candidate.censored()
+    if issues is not None:
+        result.update(profile=profile, players=args.players, transport=variant, duration_s=seconds, issues=issues)
+    return result
 
 
 def run_pair(args, common, output):
@@ -287,20 +369,25 @@ def run_pair(args, common, output):
     receipt = {**common, "repeat": args.repeat, "players": args.players, "profile": args.profile, "runs": {}}
     try:
         for variant in ("direct", "candidate") if args.repeat % 2 else ("candidate", "direct"):
-            try:
-                if args.profile == "slow":
-                    control = run_case(args, output / f"{variant}-control", "clean", variant, duration("slow"), Candidate)
-                result = run_case(args, output / variant, args.profile, variant, duration(args.profile), Candidate)
-                if args.profile == "slow":
+            control = None
+            if args.profile == "slow":
+                control = observe_case(args, output / f"{variant}-control", "clean", variant, duration("slow"))
+                if control["status"] != "measured" and not args.qualification:
+                    receipt["runs"][variant] = control
+                    continue
+            result = receipt["runs"][variant] = observe_case(args, output / variant, args.profile, variant,
+                                                            duration(args.profile))
+            if control is not None:
+                result["matched_clean"] = control
+                if all(run["status"] == "measured" and all(
+                    ch["delivery_ms"]["p99"] is not None and ch["delivery_ratio"] is not None
+                    for ch in run["workload"]["cohorts"]["other_to_other"].values()
+                ) for run in (control, result)):
                     result["slow_peer_delta_vs_matched_clean"] = delta(control, result, "other_to_other")
-                    result["matched_clean"] = control
-                receipt["runs"][variant] = result
-            except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-                # Retain the paired lane even when its companion fails to join or recover.
-                receipt["runs"][variant] = {"status": "failed", "exception": type(exc).__name__, "detail": str(exc)}
     finally:
         (output / "pair.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    return {kind: r["status"] for kind, r in receipt["runs"].items()}
+    return {kind: ("control_failed" if r.get("matched_clean", {}).get("status") == "failed" else r["status"])
+            for kind, r in receipt["runs"].items()}
 
 
 def main():
@@ -309,7 +396,11 @@ def main():
     common = {"schema": 1, "head": args.head, "core": args.core, "runner": args.runner,
               "kernel": os.uname().release, "tc": checked("tc", "-V").strip(),
               "inputs_sha256": {name: digest(getattr(args, name)) for name in ("relay", "player", "link", "probe")}}
-    selected = schedule()[args.shard] if args.full else [(3, "clean", 1)]
+    if args.focused:
+        common.update(mode="focused")
+    elif args.qualify_full:
+        common.update(mode="qualified-full")
+    selected = FOCUSED[args.shard] if args.focused else schedule()[args.shard] if args.full else [(3, "clean", 1)]
     any_failed = False
     for count, profile, repeat in selected:
         args.players, args.profile, args.repeat = count, profile, repeat

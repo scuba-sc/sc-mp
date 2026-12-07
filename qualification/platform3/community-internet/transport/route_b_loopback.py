@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Cross-platform process fixture. Every socket, including the relay, is loopback-only."""
 
+from collections import deque
 from contextlib import ExitStack, closing
 import hashlib
 import json
@@ -240,11 +241,12 @@ class Child:
 class Gate:
     """Drop encrypted UDP in both directions without reassigning either visible port."""
 
-    def __init__(self, target_port):
+    def __init__(self, target_port, *, delay=0):
         self.sock = udp()
         self.port = self.sock.getsockname()[1]
         self.sock.settimeout(0.1)
         self.target = (LOOPBACK, target_port)
+        self.delay = delay
         self.paused = threading.Event()
         self.dropped = threading.Event()
         self.stop = threading.Event()
@@ -254,17 +256,35 @@ class Gate:
 
     def _forward(self):
         client = None
+        queued = deque()
         while not self.stop.is_set():
             try:
+                if self.delay:
+                    while queued and queued[0][0] <= time.monotonic():
+                        _, data, destination = queued.popleft()
+                        if self.paused.is_set():
+                            self.dropped.set()
+                        else:
+                            self.sock.sendto(data, destination)
+                    wait = max(0.001, min(0.1, queued[0][0] - time.monotonic())) if queued else 0.1
+                    self.sock.settimeout(wait)
                 data, source = self.sock.recvfrom(65535)
                 if self.paused.is_set():
                     self.dropped.set()
-                elif source == self.target:
-                    if client is not None:
-                        self.sock.sendto(data, client)
+                    continue
+                if source == self.target:
+                    if client is None:
+                        continue
+                    destination = client
                 elif source[0] == LOOPBACK:
                     client = source
-                    self.sock.sendto(data, self.target)
+                    destination = self.target
+                else:
+                    continue
+                if self.delay:
+                    queued.append((time.monotonic() + self.delay, data, destination))
+                else:
+                    self.sock.sendto(data, destination)
             except TimeoutError:
                 continue
             except OSError:
@@ -539,6 +559,56 @@ def reconnect_and_expire(lab, gateway, gateway_port):
         print("Route B: restored the expired path; gateway refused resume and helper required a fresh Join", flush=True)
 
 
+def stop_player(player, *, budget_expired):
+    player.event("ready", resumed=False)
+    player.event("state", state="tunnel_ready")
+    checkpoint = player.mark()
+    require(player.process.poll() is None, f"{player.label}: exited before the stop signal")
+    started = time.monotonic()
+    player.process.terminate()  # SIGTERM on Linux; do not use this as a graceful signal on Windows.
+    try:
+        code = player.process.wait(timeout=max(0, started + 1.65 - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        raise FixtureError(f"{player.label}: did not exit within the shared drain grace plus process allowance") from None
+    elapsed = time.monotonic() - started
+    require(code == 0, f"{player.label}: stop did not exit successfully ({code})")
+    require((elapsed >= 0.70) == budget_expired, f"{player.label}: did not observe the expected drain path")
+    player.reader.join(timeout=1)
+    with player.changed:
+        require(player.eof and not player.error, f"{player.label}: invalid final stop status")
+        events = player.events[checkpoint:]
+        states = [item["state"] for item in events if item["event"] == "state"]
+        require(states == ["stopped"] and not any(item["event"] in ("failure", "ready") for item in events),
+                f"{player.label}: explicit stop reported failure or reconnected instead of stopping")
+
+
+def explicit_stop(lab, gateway, gateway_port):
+    with closing(udp()) as core:
+        peer_port = core.getsockname()[1]
+        invite = lab.invite("clean-stop", gateway_port)
+        checkpoint = gateway.mark()
+        with lab.player("clean stop", invite, peer_port) as player:
+            first = gateway.event("ready", since=checkpoint, resumed=False)["peer"]
+            stop_player(player, budget_expired=False)
+
+        # Admit the same token again. No Core datagrams were sent, so a clean
+        # gateway Leave retires the lease without holding a relay seat.
+        # Start with ~700 ms RTT: Quinn's old three-PTO drain outlives 1.65 s.
+        # A blackout on the fast loopback path alone wouldn't force expiry.
+        with Gate(gateway_port, delay=0.35) as gate:
+            shaped = lab.invite("shaped-stop", gate.port)
+            checkpoint = gateway.mark()
+            with lab.player("blackholed stop", shaped, peer_port) as player:
+                second = gateway.event("ready", since=checkpoint, resumed=False)["peer"]
+                require(second != first, "clean stop did not allow a fresh authenticated Join")
+                player.event("state", state="tunnel_ready")
+                gate.block()
+                stop_player(player, budget_expired=True)
+            require(gate.dropped.is_set() and not gate.error, "stop loss gate did not drop transport traffic")
+            lab.refuse_player("fresh Join after blackholed stop", invite, peer_port, "handoff_refused")
+    print("Route B: delivered close allowed a fresh Join; blackholed close exhausted the local stop grace only", flush=True)
+
+
 def audit_integrity(lab, relay_port):
     original = (lab.root / "gateway-audit.ndjson").read_text(encoding="utf-8")
     lab.secrets_absent(original)
@@ -610,6 +680,11 @@ def run(relay, core, link, probe):
                 admission_negatives(lab, gateway_port)
                 reconnect_and_expire(lab, gateway, gateway_port)
             require(real_relay.process.poll() is None, "real relay exited early")
+            if sys.platform.startswith("linux"):
+                stop_config = lab.gateway_config("stop", endpoint(relay_port), "stop-audit.ndjson")
+                with lab.gateway("stop gateway", stop_config) as gateway:
+                    explicit_stop(lab, gateway, lab.port(gateway))
+                lab.secrets_absent((lab.root / "stop-audit.ndjson").read_text(encoding="utf-8"))
             audit_integrity(lab, relay_port)
         for child in lab.monitored:
             lab.secrets_absent("".join(child.lines))
