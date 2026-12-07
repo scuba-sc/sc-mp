@@ -36,12 +36,19 @@ def extract(run):
             result[f"{prefix}_abs_ipdv_p99_ms"] = channel["ipdv_abs_ms"]["p99"]
             for name in ("delivery_ratio", "deliveries", "unconfirmed_queued_copies", "offered_recipient_copies"):
                 result[f"{prefix}_{name}"] = channel[name]
+            if cohort == "other_to_other":
+                for index, window in enumerate(channel["delivery_time_slices_ms"], 1):
+                    result[f"{prefix}_slice_{index}_p99_ms"] = window["p99"]
     hops = run["queue_observations"]["hops"]
     for group, rows in (("qdisc", [q for q in hops.values() if "packets" in q["peak"]]),
                         ("udp", [q for q in hops.values() if "rx_bytes" in q["peak"]])):
         result[f"{group}_drops"] = sum(q["observed_drops"] for q in rows)
         for metric in ("packets", "bytes") if group == "qdisc" else ("rx_bytes", "tx_bytes"):
             result[f"{group}_max_{metric}"] = max(q["peak"][metric] for q in rows)
+    if run["profile"] == "slow":
+        shaped = hops[f"relay/p{run['slow_cohort_player']}"]
+        result["slow_shaped_qdisc_drops"] = shaped["observed_drops"]
+        result["slow_other_qdisc_drops"] = result["qdisc_drops"] - shaped["observed_drops"]
     rss = run["queue_observations"]["relay_rss_kib"]
     result.update(relay_rss_max_kib=rss["max"], relay_rss_growth_kib=rss["last"] - rss["first"],
                   core_send_queue_full=sum(p.get("queue_full", 0) for p in workload["send_outcomes"].values()))
@@ -116,14 +123,54 @@ def reduce_receipts(sources):
     return result
 
 
+def profile_tables(summary):
+    """Reviewer view of the per-run spread; the JSON keeps all metric slices."""
+    names = ("join_p50_ms", "other_to_other_pose_p99_ms", "other_to_other_chat_p99_ms",
+             "other_to_other_pose_delivery_ratio", "other_to_other_chat_delivery_ratio")
+
+    def pair(cell, key):
+        def fmt(lane):
+            values = cell[lane].get(key)
+            if values is None:
+                return "—"
+            scale = 100 if key.endswith("_ratio") else 1
+            mid, lo, hi = (values[k] * scale for k in ("median", "min", "max"))
+            return f"{mid:.2f} [{lo:.2f}–{hi:.2f}]"
+        return f"{fmt('direct')} → {fmt('candidate')}"
+
+    result = ["Values are median [min–max] across repetitions, direct → candidate.",
+              "Times are ms; delivery columns are percentages. A dash means no measured sample.", ""]
+    for n in COUNTS:
+        result.extend((f"### {n} players", "",
+                       "| Profile | Runs D/C | Join p50 | Pose p99 | Chat p99 | Pose delivery | Chat delivery |",
+                       "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"))
+        for cell in summary["cells"]:
+            if cell["players"] == n:
+                counts = cell["measured"]
+                result.append("| " + " | ".join((cell["profile"], f"{counts['direct']}/{counts['candidate']}",
+                                                 *(pair(cell, key) for key in names))) + " |")
+        result.append("")
+    result.extend(("### Restore-to-ready", "",
+                   "Values use the slowest applicable player in each run; imposed outage is excluded.", "",
+                   "| Players | Fault | Restore-to-ready (ms) |", "| ---: | --- | ---: |"))
+    for cell in summary["cells"]:
+        if cell["profile"] in ("outage", "restart"):
+            result.append(f"| {cell['players']} | {cell['profile']} | {pair(cell, 'rejoin_restore_to_ready_ms_max')} |")
+    return "\n".join(result) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--markdown-out", type=Path)
     args = parser.parse_args()
     result = reduce_receipts(sorted(args.inputs.rglob("pair.json")))
     with args.out.open("x", encoding="utf-8") as out:
         out.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    if args.markdown_out:
+        with args.markdown_out.open("x", encoding="utf-8") as out:
+            out.write(profile_tables(result))
 
 
 if __name__ == "__main__":

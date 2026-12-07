@@ -137,9 +137,13 @@ jobs:
           pattern: route-b-receipt-*
           path: route-b-receipts
       - name: Check receipt identity and reduce five paired repetitions per profile
-        run: python3 -B qualification/platform3/community-internet/transport/compare_summary.py route-b-receipts --out route-b-summary.json
+        run: |
+          python3 -B qualification/platform3/community-internet/transport/compare_summary.py route-b-receipts \
+            --out route-b-summary.json --markdown-out route-b-profile-tables.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: route-b-summary
-          path: route-b-summary.json
+          path: |
+            route-b-summary.json
+            route-b-profile-tables.md
           if-no-files-found: error
