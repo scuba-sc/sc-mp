@@ -17,7 +17,6 @@ use crate::{lab_forward::{write_chat, ChatReader, Data, LabForward}, lab_variant
 const MAX_QUEUED: usize = 32;
 const MAX_QUEUED_BYTES: usize = 44_800;
 const QUINN_POLL: Duration = Duration::from_millis(1);
-const RELAY_PACKET_GAP: Duration = Duration::from_millis(1);
 
 struct Tx {
     remainder: Option<(Bytes, Instant)>,
@@ -412,8 +411,6 @@ pub async fn forward(
     let mut rate = Rate::new(now, production && relay_fanout);
     let mut seq = 0u64;
     let mut awaiting_reply: Option<Instant> = None;
-    let pace_relay = production && relay_fanout;
-    let mut relay_send_at = now;
     // Use one extra byte so an oversized UDP datagram cannot pass the 1,400-byte check even on
     // platforms that report only the bytes copied into the application buffer.
     let mut udp_buf = [0; CORE_MAX + 1];
@@ -459,15 +456,7 @@ pub async fn forward(
                     result = conn.read_datagram() => Event::QuinnRead(result),
                     result = async {
                         let item = to_udp.unwrap();
-                        before(item.expires, async {
-                            // A recovered link can release a burst of old reliable units to
-                            // the relay. Spread that peer's writes so every other tunnel does
-                            // not inherit the burst through the relay's fan-out.
-                            if pace_relay && relay_send_at > Instant::now() {
-                                sleep_until(relay_send_at).await;
-                            }
-                            udp.send(&item.value).await
-                        }).await
+                        before(item.expires, udp.send(&item.value)).await
                     }, if to_udp.is_some() => Event::UdpWrite(result),
                     _ = deadline(expiry) => Event::Timer,
                     $($additional)*
@@ -581,9 +570,6 @@ pub async fn forward(
                     lab.udp_output.add(size);
                 }
                 down.tx_datagrams = down.tx_datagrams.saturating_add(1);
-                if pace_relay {
-                    relay_send_at = now + RELAY_PACKET_GAP;
-                }
                 if awaiting_reply.is_none() {
                     awaiting_reply = udp_reply_timeout.map(|limit| now + limit);
                 }

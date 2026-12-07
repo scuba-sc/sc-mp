@@ -25,7 +25,7 @@ use tokio::{
     net::UdpSocket,
     sync::oneshot,
     task::{JoinHandle, JoinSet},
-    time::{interval_at, timeout, Instant, MissedTickBehavior},
+    time::{interval_at, sleep_until, timeout, Instant, MissedTickBehavior},
 };
 
 use crate::audit::{Audit, Event};
@@ -39,6 +39,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(750);
 const RELAY_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
+const FRESH_JOIN_SPACING: Duration = Duration::from_millis(60);
 // Kernel packet accounting includes each packet's metadata and allocation, not just its payload.
 // Reserve shared socket headroom even though each connection owns only one Quinn fragment.
 const GATEWAY_SEND_BUFFER: usize = 1024 * 1024;
@@ -312,6 +313,11 @@ struct Lease {
     active: Option<Active>,
 }
 
+struct Ready {
+    at: Instant,
+    reply: Reply,
+}
+
 struct Active {
     conn: Connection,
     stop: Option<oneshot::Sender<Stop>>,
@@ -328,7 +334,7 @@ impl Active {
         peer: u64,
         metrics: Arc<Metrics>,
         resumed: bool,
-        ready: Reply,
+        ready: Ready,
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
         let frames = authenticated_frames(&conn);
@@ -418,7 +424,7 @@ async fn tunnel(
     peer: u64,
     metrics: Arc<Metrics>,
     resumed: bool,
-    ready: Reply,
+    ready: Ready,
     mut stopped: oneshot::Receiver<Stop>,
 ) -> Exit {
     #[cfg(feature = "lab-diagnosis")]
@@ -426,7 +432,12 @@ async fn tunnel(
     let early = tokio::select! {
         biased;
         order = &mut stopped => Some(ExitKind::ordered(order, &conn)),
-        result = timeout(REQUEST_TIMEOUT, write_control(&mut send, &ready)) => {
+        result = timeout(REQUEST_TIMEOUT, async {
+            if ready.at > Instant::now() {
+                sleep_until(ready.at).await;
+            }
+            write_control(&mut send, &ready.reply).await
+        }) => {
             if matches!(result, Ok(Ok(()))) { None } else { Some(ExitKind::transport(&conn)) }
         }
     };
@@ -622,6 +633,7 @@ struct Gateway {
     audit: Audit,
     leases: Vec<Lease>,
     next_peer: u64,
+    next_fresh_join: Instant,
 }
 
 impl Gateway {
@@ -825,6 +837,18 @@ impl Gateway {
             send_refusal(control.conn, control.send, reason).await;
             return Err(reason);
         }
+        let resumed = matches!(event, Event::Resumed);
+        let now = Instant::now();
+        let ready_at = if resumed {
+            now
+        } else {
+            // Stagger only fresh, authorized Joins. The relay sends new membership and
+            // roster traffic to every player for each Join. Reserve a clock slot, not a
+            // wait on another link: an admitted peer's network cannot hold later slots.
+            let at = self.next_fresh_join.max(now);
+            self.next_fresh_join = at + FRESH_JOIN_SPACING;
+            at
+        };
         let lease = &mut self.leases[index];
         lease.active = Some(Active::start(
             control.conn,
@@ -832,10 +856,13 @@ impl Gateway {
             Arc::clone(&lease.relay),
             lease.peer,
             Arc::clone(&lease.metrics),
-            matches!(event, Event::Resumed),
-            Reply::Ready {
-                resume: ticket,
-                relay_passphrase: self.relay_passphrase.clone(),
+            resumed,
+            Ready {
+                at: ready_at,
+                reply: Reply::Ready {
+                    resume: ticket,
+                    relay_passphrase: self.relay_passphrase.clone(),
+                },
             },
         ));
         pending.finish(ip);
@@ -933,6 +960,7 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
         tokens,
         audit,
         next_peer: 1,
+        next_fresh_join: Instant::now(),
     };
     let mut pending = Pending::default();
     emit(json!({"event": "listening", "port": port, "send_buffer_bytes": send_buffer_bytes}));

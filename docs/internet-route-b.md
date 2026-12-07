@@ -111,9 +111,9 @@ The limiter refills at 256 datagrams/s per peer per direction. The trusted
 fixed-relay direction starts with up to 512 burst credits for simultaneous
 membership traffic; player-originated traffic still has 64 burst credits.
 Credits are not queue slots and do not change either forwarding queue cap.
-The gateway paces each peer's writes to the fixed relay separately. A link
-that resumes after a stall cannot dump its waiting frames into the relay's
-fan-out in one batch.
+The gateway staggers fresh authorized Joins to spread their membership and
+roster bursts. Each admitted player gets its own clock slot without waiting on
+another player's link. Resumes do not wait for this stagger.
 The public gateway socket also requests bounded kernel send headroom for
 healthy peers when one egress queues packets. The OS may clamp this request;
 the gateway's `listening` event reports the effective `send_buffer_bytes`.
