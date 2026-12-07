@@ -2,19 +2,22 @@
 
 mod forward;
 mod framing;
+mod status;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::Value;
 use std::fmt;
-use std::io::{self, Cursor, Write};
+use std::io::Cursor;
 use std::sync::Mutex;
 use std::time::Duration;
 
 pub use forward::forward;
+pub use status::{emit, flush_status};
 
 pub const TUNNEL_VERSION: u8 = 1;
 pub const CORE_VERSION: u8 = 1;
 pub const MIN_QUIC_DATAGRAM: usize = framing::ENVELOPE_SIZE + framing::FRAGMENT_BYTES;
+/// Byte budget for Quinn's outgoing datagram FIFO.
+pub const QUINN_TX_BUFFER_BYTES: usize = 1152;
 
 const CONTROL_LIMIT: usize = 4096;
 const CONTROL_DEADLINE: Duration = Duration::from_secs(5);
@@ -146,26 +149,9 @@ pub async fn write_control<T: Serialize>(send: &mut quinn::SendStream, value: &T
     Ok(())
 }
 
-/// Emit a small, caller-authored status record, never an upstream payload or error.
-pub fn emit(mut event: Value) {
-    let Some(fields) = event.as_object_mut() else { return };
-    fields.insert("v".into(), 1.into());
-    emit_record(&event);
-}
-
-fn emit_record(event: &impl Serialize) {
-    let mut buf = [0; CONTROL_LIMIT + 1];
-    let mut out = Cursor::new(&mut buf[..]);
-    if serde_json::to_writer(&mut out, event).is_ok() && out.write_all(b"\n").is_ok() {
-        let len = out.position() as usize;
-        let _ = io::stderr().lock().write_all(&buf[..len]);
-    }
-}
-
 #[derive(Default)]
 pub struct Metrics {
     stages: Mutex<[Counters; 2]>,
-    output: Mutex<()>,
 }
 
 impl Metrics {
@@ -178,32 +164,14 @@ impl Metrics {
         self.stages.lock().unwrap()[1].tx_datagrams
     }
 
-    pub fn emit(&self, peer: u64) {
-        // Keep concurrent snapshots ordered without holding the forwarding lock during I/O.
-        let _output = self.output.lock().unwrap();
-        let snapshots = *self.stages.lock().unwrap();
-        for (stage, counters) in ["udp_to_quic", "quic_to_udp"].into_iter().zip(snapshots) {
-            emit_record(&Snapshot {
-                v: 1,
-                event: "counters",
-                peer,
-                stage,
-                direction: stage,
-                counters,
-            });
-        }
+    /// Original datagrams with an expired fragment still queued in Quinn.
+    pub fn expired_quinn_datagrams(&self) -> u64 {
+        self.stages.lock().unwrap()[0].drop_quinn_expired
     }
-}
 
-#[derive(Serialize)]
-struct Snapshot {
-    v: u8,
-    event: &'static str,
-    peer: u64,
-    stage: &'static str,
-    direction: &'static str,
-    #[serde(flatten)]
-    counters: Counters,
+    pub fn emit(&self, peer: u64) {
+        status::emit_counters(self, peer);
+    }
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -228,6 +196,7 @@ struct Counters {
     drop_fragment_full: u64,
     drop_fragment_expired: u64,
     drop_quinn: u64,
+    drop_quinn_expired: u64,
     drop_udp: u64,
     drop_closed: u64,
 }
@@ -246,6 +215,7 @@ enum Discard {
     FragmentFull,
     FragmentExpired,
     Quinn,
+    QuinnExpired,
     Udp,
     Closed,
 }
@@ -266,6 +236,7 @@ impl Counters {
             FragmentFull => (&mut self.drop_full, Some(&mut self.drop_fragment_full)),
             FragmentExpired => (&mut self.drop_expired, Some(&mut self.drop_fragment_expired)),
             Quinn => (&mut self.drop_transport, Some(&mut self.drop_quinn)),
+            QuinnExpired => (&mut self.drop_expired, Some(&mut self.drop_quinn_expired)),
             Udp => (&mut self.drop_transport, Some(&mut self.drop_udp)),
             Closed => (&mut self.drop_transport, Some(&mut self.drop_closed)),
         };
@@ -279,6 +250,19 @@ impl Counters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quinn_fifo_expiry_counts_once_as_an_expired_datagram() {
+        let mut metrics = Metrics::default();
+        let [tx, _] = metrics.stages.get_mut().unwrap();
+        tx.discard(Discard::QuinnExpired, 2);
+        tx.discard(Discard::Expired, 3);
+        tx.discard(Discard::Quinn, 4);
+        assert_eq!(tx.drop_expired, 5);
+        assert_eq!(tx.drop_transport, 4);
+        assert_eq!(tx.drop_quinn, 4);
+        assert_eq!(metrics.expired_quinn_datagrams(), 2);
+    }
 
     #[test]
     fn admission_requires_all_version_coordinates() {

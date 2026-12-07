@@ -30,6 +30,8 @@
 namespace {
 
 using sco::relay::LogLevel;
+// The Route B gateway holds a relay seat for this exact Core timeout.
+constexpr uint32_t kRouteProfilePeerTimeoutMs = 30000;
 
 #ifdef _WIN32
 HANDLE g_stopEvent = nullptr;
@@ -71,7 +73,7 @@ void PrintUsage(std::FILE* out) {
                  "Hosts one sco.net session on one UDP port. Copy server/sco-relay.example.conf, set the\n"
                  "passphrase and max_players in it, and give the copy as the argument. Stop the server\n"
                  "with Ctrl+C (SIGTERM on POSIX): it tells the players and exits 0.\n"
-                 "--loopback binds only to 127.0.0.1, for a same-host gateway or fixture.\n"
+                 "--loopback binds only to 127.0.0.1 and requires the stock 30-second peer timeout.\n"
                  "--check-config reads and validates a config, prints a short summary, and exits without\n"
                  "opening a socket or starting the relay. Its errors do not echo paths or config values.\n"
                  "A config literally named --check-config can be passed as ./--check-config.\n"
@@ -138,7 +140,17 @@ int main(int argc, char** argv) {
     std::string why;
     const std::filesystem::path configPath(argv[configArg]);
     if (!sco::relay::LoadConfig(configPath, &settings, &why)) {
-        std::fprintf(stderr, "sco-relay: %s\n", why.c_str());
+        if (loopbackOnly) {
+            std::fputs("sco-relay: --loopback config invalid; verify the settings and stock peer_timeout_ms of 30000\n",
+                       stderr);
+        } else {
+            std::fprintf(stderr, "sco-relay: %s\n", why.c_str());
+        }
+        return 1;
+    }
+    if (loopbackOnly && (settings.peerTimeoutMs != kRouteProfilePeerTimeoutMs ||
+                         sco::relay::GetLibraryDefaults().peerTimeoutMs != kRouteProfilePeerTimeoutMs)) {
+        std::fputs("sco-relay: --loopback requires the stock peer_timeout_ms of 30000\n", stderr);
         return 1;
     }
     sco::relay::Logger log(settings.logLevel, sco::relay::StderrSink());

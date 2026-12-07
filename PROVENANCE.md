@@ -47,6 +47,10 @@ using the real relay built from the pinned Core submodule. The relay's
 `--loopback` switch uses the existing SDK UDP bind scope. No game material is
 used or distributed.
 
+The Route B bounded status writer (`wire/src/status.rs` within the transport
+workspace) and its tests are original GPL-3.0-only code; no new external
+dependency is added.
+
 ## Outside contributions
 
 Code from anyone other than the maintainer is recorded here when it lands, under the terms in

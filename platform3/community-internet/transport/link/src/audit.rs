@@ -12,7 +12,12 @@ use std::{
 
 use route_b_wire::Failure;
 
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LIFECYCLE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REFUSAL_BYTES: usize = 16 * 1024;
+// Older journals could devote their entire 4 MiB to refusals. Keep those
+// chains readable without charging their history to new lifecycle records.
+const MAX_LEGACY_REFUSAL_BYTES: usize = MAX_LIFECYCLE_BYTES;
+const MAX_BYTES: usize = MAX_LIFECYCLE_BYTES + MAX_LEGACY_REFUSAL_BYTES;
 const MAX_RECORD: usize = 512;
 const CHAIN_DOMAIN: &[u8] = b"sco-route-b audit chain v1\0";
 const SUBJECT_DOMAIN: &[u8] = b"sco-route-b audit subject v1\0";
@@ -50,7 +55,8 @@ pub(crate) struct Audit {
     key: [u8; 32],
     previous: [u8; 32],
     seq: u64,
-    size: usize,
+    lifecycle_bytes: usize,
+    refusal_bytes: usize,
     poisoned: bool,
 }
 
@@ -87,6 +93,7 @@ impl Audit {
 
         let mut previous = [0; 32];
         let mut seq = 0;
+        let mut refusal_bytes = 0;
         for line in bytes.split_inclusive(|&byte| byte == b'\n') {
             if line.len() > MAX_RECORD {
                 return Err(invalid());
@@ -102,14 +109,22 @@ impl Audit {
             chain_mac(&key, &previous, &record.details)?
                 .verify_slice(&mac)
                 .map_err(|_| invalid())?;
+            if matches!(record.details.event, Event::Refused) {
+                refusal_bytes += line.len() + 1; // Include the newline.
+            }
             previous = mac;
+        }
+        let lifecycle_bytes = bytes.len() - refusal_bytes;
+        if lifecycle_bytes > MAX_LIFECYCLE_BYTES || refusal_bytes > MAX_LEGACY_REFUSAL_BYTES {
+            return Err(invalid());
         }
         Ok(Self {
             file,
             key,
             previous,
             seq,
-            size: bytes.len(),
+            lifecycle_bytes,
+            refusal_bytes,
             poisoned: false,
         })
     }
@@ -127,6 +142,12 @@ impl Audit {
     fn append(&mut self, event: Event, id: Option<&str>, reason: Option<Failure>) -> io::Result<()> {
         if self.poisoned {
             return Err(invalid());
+        }
+        let refusal = matches!(event, Event::Refused);
+        // Refusals have a lifetime budget of their own. Skipping one does not
+        // advance or poison the chain, and cannot take space from the lifecycle.
+        if refusal && (id.is_none() || self.refusal_bytes + MAX_RECORD > MAX_REFUSAL_BYTES) {
+            return Ok(());
         }
         let subject = id.map(|id| {
             let mut mac = keyed(&self.key, SUBJECT_DOMAIN);
@@ -152,10 +173,12 @@ impl Audit {
             mac: hex::encode(mac),
         })?;
         line.push(b'\n');
-        // Keep space for a gateway stop even when the next other record cannot fit.
-        let shutdown = matches!(event, Event::Stopped) && id.is_none();
-        let limit = if shutdown { MAX_BYTES } else { MAX_BYTES - MAX_RECORD };
-        if line.len() > MAX_RECORD || self.size + line.len() > limit {
+        if line.len() > MAX_RECORD {
+            return Err(invalid());
+        }
+        // Keep space for a gateway stop even if no other lifecycle record fits.
+        let reserve = if matches!(event, Event::Stopped) && id.is_none() { 0 } else { MAX_RECORD };
+        if !refusal && self.lifecycle_bytes + line.len() > MAX_LIFECYCLE_BYTES - reserve {
             return Err(invalid());
         }
         if let Err(error) = self.file.write_all(&line).and_then(|()| self.file.sync_data()) {
@@ -164,7 +187,11 @@ impl Audit {
         }
         self.previous = mac;
         self.seq += 1;
-        self.size += line.len();
+        if refusal {
+            self.refusal_bytes += line.len();
+        } else {
+            self.lifecycle_bytes += line.len();
+        }
         Ok(())
     }
 }
@@ -237,5 +264,61 @@ mod tests {
             fs::write(&path, tampered).unwrap();
             assert!(Audit::open(&path, key).is_err());
         }
+    }
+
+    #[test]
+    fn exhausted_refusal_budget_survives_reopen_and_does_not_spend_lifecycle_space() {
+        let dir = TempDir::new();
+        let path = dir.0.join("audit.ndjson");
+        let key = [0x35; 32];
+        let mut audit = Audit::open(&path, key).unwrap();
+        audit.record(Event::Joined, Some("first"), None).unwrap();
+        for _ in 0..MAX_REFUSAL_BYTES {
+            audit.record(Event::Refused, None, Some(Failure::InviteInvalid)).unwrap();
+        }
+        assert_eq!(audit.seq, 1, "unknown invite wrote a durable refusal");
+        for _ in 0..(MAX_REFUSAL_BYTES / 128) {
+            audit.record(Event::Refused, Some("known"), Some(Failure::HandoffRefused)).unwrap();
+        }
+        assert!(audit.refusal_bytes > 0);
+        assert!(audit.refusal_bytes + MAX_RECORD > MAX_REFUSAL_BYTES);
+        let refusal_bytes = audit.refusal_bytes;
+        let seq = audit.seq;
+        drop(audit);
+
+        let mut audit = Audit::open(&path, key).unwrap();
+        for _ in 0..MAX_REFUSAL_BYTES {
+            audit.record(Event::Refused, Some("known"), Some(Failure::HandoffRefused)).unwrap();
+        }
+        assert_eq!(audit.seq, seq);
+        assert_eq!(audit.refusal_bytes, refusal_bytes);
+        audit.record(Event::Joined, Some("another"), None).unwrap();
+        audit.record(Event::Resumed, Some("first"), None).unwrap();
+        audit.record(Event::Revoked, Some("another"), Some(Failure::InviteRevoked)).unwrap();
+        audit.record(Event::Stopped, None, None).unwrap();
+        drop(audit);
+        assert_eq!(Audit::open(&path, key).unwrap().seq, seq + 4);
+    }
+
+    #[test]
+    fn audit_keeps_shutdown_reserve_and_poisoned_writes_fail_closed() {
+        let dir = TempDir::new();
+        let path = dir.0.join("audit.ndjson");
+        let key = [0x35; 32];
+        let mut audit = Audit::open(&path, key).unwrap();
+        audit.lifecycle_bytes = MAX_LIFECYCLE_BYTES - MAX_RECORD;
+        assert_eq!(audit.record(Event::Joined, Some("known"), None), Err(Failure::Configuration));
+        audit.record(Event::Stopped, None, None).unwrap();
+        drop(audit);
+
+        let mut audit = Audit::open(&path, key).unwrap();
+        audit.file = File::open(&path).unwrap(); // A real write error on a read-only descriptor.
+        assert_eq!(
+            audit.record(Event::Refused, Some("known"), Some(Failure::HandoffRefused)),
+            Err(Failure::Configuration)
+        );
+        // Restore a writable file to distinguish poison from another write error.
+        audit.file = OpenOptions::new().append(true).open(&path).unwrap();
+        assert_eq!(audit.record(Event::Stopped, None, None), Err(Failure::Configuration));
     }
 }

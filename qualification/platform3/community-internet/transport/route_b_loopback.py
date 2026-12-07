@@ -19,6 +19,7 @@ import time
 
 LOOPBACK = "127.0.0.1"
 RELAY_GENERATION = 2
+HANDOFF_LINE_LIMIT = 1024
 STAT_KEYS = (
     "rx_datagrams", "tx_datagrams", "drop_full", "drop_expired", "drop_invalid",
     "drop_transport", "queue_high_water_datagrams", "queue_high_water_bytes",
@@ -61,8 +62,22 @@ def json_file(path, data):
     return reserved_file(path, json.dumps(data, separators=(",", ":")))
 
 
+def read_handoff_line(pipe):
+    line = pipe.readline(HANDOFF_LINE_LIMIT + 1)
+    if len(line) > HANDOFF_LINE_LIMIT or not line.endswith(b"\n"):
+        raise ValueError
+    data = json.loads(line.decode("utf-8"))
+    if not isinstance(data, dict) or data.keys() != {"v", "local_port", "relay_passphrase"}:
+        raise ValueError
+    port, passphrase = data["local_port"], data["relay_passphrase"]
+    if (type(data["v"]) is not int or data["v"] != 1 or type(port) is not int or not 0 < port <= 65535
+            or not isinstance(passphrase, str) or re.fullmatch(r"[!-~]{12,128}", passphrase) is None):
+        raise ValueError
+    return port, passphrase
+
+
 class Child:
-    def __init__(self, label, argv, *, stream="stderr", relay=False):
+    def __init__(self, label, argv, *, stream="stderr", relay=False, handoff=False):
         self.label = label
         self.lines = []
         self.changed = threading.Condition()
@@ -72,13 +87,18 @@ class Child:
         self.events = []
         self.process = subprocess.Popen(
             argv, stdin=subprocess.PIPE if stream == "stdout" else subprocess.DEVNULL,
-            stdout=subprocess.PIPE if stream == "stdout" else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if stream == "stdout" or handoff else subprocess.DEVNULL,
             stderr=subprocess.PIPE if stream == "stderr" else subprocess.DEVNULL,
             encoding="utf-8", errors="replace",
         )
         self.output = getattr(self.process, stream)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
+        self.handoff = None
+        self.handoff_reader = None
+        if handoff:
+            self.handoff_reader = threading.Thread(target=self._read_handoff, daemon=True)
+            self.handoff_reader.start()
 
     def _read(self):
         try:
@@ -111,10 +131,33 @@ class Child:
                 self.eof = True
                 self.changed.notify_all()
 
+    def _read_handoff(self):
+        # This inherited pipe carries a credential, not observable status.
+        pipe = self.process.stdout.buffer
+        try:
+            private = read_handoff_line(pipe)
+            with self.changed:
+                self.handoff = private
+                self.changed.notify_all()
+            del private
+            if pipe.read(1):
+                raise ValueError
+        except (OSError, ValueError, RecursionError):
+            with self.changed:
+                self.error = "invalid private handoff output"
+                self.changed.notify_all()
+
+    def take_handoff(self):
+        with self.changed:
+            self.changed.wait_for(lambda: self.handoff is not None or self.error, timeout=8)
+            require(self.handoff is not None and not self.error, f"{self.label}: did not receive one valid private handoff")
+            private, self.handoff = self.handoff, None
+            return private
+
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, exc_type, *_):
         if self.process.stdin is not None:
             self.process.stdin.close()  # The stand-in cleanly leaves and exits on EOF.
         if self.process.poll() is None:
@@ -127,6 +170,15 @@ class Child:
                 self.process.wait(timeout=2)
         self.reader.join(timeout=2)
         self.output.close()
+        if self.handoff_reader is not None:
+            self.handoff_reader.join(timeout=2)
+            finished = not self.handoff_reader.is_alive()
+            if finished:
+                self.process.stdout.close()
+            with self.changed:
+                self.handoff = None
+                if exc_type is None:
+                    require(finished and not self.error, f"{self.label}: invalid private handoff output")
 
     def mark(self):
         with self.changed:
@@ -160,21 +212,23 @@ class Child:
         event = self._look(kind, seconds, since, lambda item: all(item.get(k) == v for k, v in fields.items()), True)
         require(event is None, f"{self.label}: unexpected {kind}")
 
-    def failure(self, reason, seconds=8, since=0):
-        event = self._look("failure", seconds, since, lambda item: item.get("reason") == reason, False)
+    def failure(self, reason, seconds=8, since=0, **fields):
+        event = self.event("failure", seconds, since, reason=reason, **fields)
         require(isinstance(event.get("message"), str) and 0 < len(event["message"]) <= 256,
                 f"{self.label}: missing bounded failure message")
+        return event
 
     def terminal(self, reason, seconds=8, since=0):
         deadline = time.monotonic() + seconds
-        self.failure(reason, seconds, since)
+        terminal = self.failure(reason, seconds, since, retrying=False)
         require(self.process.wait(timeout=max(0, deadline - time.monotonic())) != 0,
                 f"{self.label}: refusal exited successfully")
         self.reader.join(timeout=2)
         with self.changed:
-            require(not self.error, f"{self.label}: invalid terminal status")
-            reasons = [item.get("reason") for item in self.events[since:] if item["event"] == "failure"]
-            require(reasons and reasons[-1] == reason, f"{self.label}: wrong terminal failure")
+            require(self.eof and not self.error, f"{self.label}: invalid terminal status")
+            failures = [item for item in self.events[since:] if item["event"] == "failure"]
+            require(failures and failures[-1] is terminal, f"{self.label}: wrong terminal failure")
+        return terminal
 
     def counters(self, stage):
         event = self._look("counters", 8, 0, lambda item: item.get("stage") == stage and item.get("tx_datagrams", 0) > 0, False)
@@ -274,17 +328,27 @@ class Fixture:
         invite.update(changes)
         return json_file(self.root / f"{label}.invite", invite)
 
-    def player(self, label, invite, peer_port, port=0):
-        child = Child(label, [self.link, "player", "--invite-file", invite,
-                              "--local-port", str(port), "--local-peer-port", str(peer_port)])
+    def player(self, label, invite, peer_port, port=0, *, handoff=False):
+        argv = [self.link, "player", "--invite-file", invite,
+                "--local-port", str(port), "--local-peer-port", str(peer_port)]
+        if handoff:
+            argv.append("--handoff-stdout")
+        child = Child(label, argv, handoff=handoff)
         self.monitored.append(child)
         return child
 
     def core_peer(self, label):
-        return Child(label, [self.core], stream="stdout")
+        child = Child(label, [self.core], stream="stdout")
+        self.monitored.append(child)
+        return child
 
     def join(self, peer, port):
         peer.send(f"join {port} {self.passphrase}")
+
+    def join_handoff(self, peer, player, listening_port):
+        port, passphrase = player.take_handoff()
+        require(port == listening_port, f"{player.label}: private handoff named the wrong local port")
+        peer.send(f"join {port} {passphrase}")
 
     def refuse_player(self, label, invite, peer_port, reason, port=0):
         with self.player(label, invite, peer_port, port) as player:
@@ -298,7 +362,8 @@ class Fixture:
 
     def secrets_absent(self, data):
         prohibited = [self.passphrase, self.key, self.pin, *self.tokens.values(), "127.0.0.1:", "route-b-fixture-chat-"]
-        prohibited.extend(item["sha256"] for item in self.records)
+        for item in self.records:
+            prohibited.extend((item["sha256"], item["id"]))
         normalized = data.lower()
         require(not any(value in normalized for value in prohibited), "credentials, endpoints or payload escaped redaction")
 
@@ -326,6 +391,18 @@ def exchange(alice, bob, alice_id, bob_id, marker):
                 break
         else:
             raise FixtureError(f"{receiver.label}: max-size plugin-wire pose did not arrive")
+
+
+def relay_profile_negative(lab):
+    # If the profile check runs after bind, the occupied port yields a different error.
+    with closing(udp()) as occupied:
+        config = reserved_file(lab.root / "nonstock-relay.conf", f"passphrase = {lab.passphrase}\n"
+                               f"max_players = 2\nport = {occupied.getsockname()[1]}\npeer_timeout_ms = 20000\n")
+        result = subprocess.run([lab.relay, "--loopback", config], capture_output=True, text=True, timeout=5, check=False)
+    require(result.returncode == 1 and not result.stdout and result.stderr.splitlines() == [
+        "sco-relay: --loopback requires the stock peer_timeout_ms of 30000"
+    ], "relay did not refuse a non-stock loopback peer timeout before bind with a generic diagnostic")
+    print("Route B: non-stock loopback relay profile refused before bind", flush=True)
 
 
 def admission_negatives(lab, gateway_port):
@@ -363,16 +440,19 @@ def admission_negatives(lab, gateway_port):
     print("Route B: admission, version, relay health and loopback scope refusals observed", flush=True)
 
 
-def reconnect_and_expire(lab, gateway_port):
+def reconnect_and_expire(lab, gateway, gateway_port):
     with ExitStack() as stack:
         gate = stack.enter_context(Gate(gateway_port))
         alice = stack.enter_context(lab.core_peer("Core alice"))
         bob = stack.enter_context(lab.core_peer("Core bob"))
         alice_invite = lab.invite("alice", gate.port, "alice")
         bob_invite = lab.invite("bob", gateway_port, "bob")
-        player = stack.enter_context(lab.player("player alice", alice_invite, lab.port(alice, "bound")))
+        gateway_checkpoint = gateway.mark()
+        player = stack.enter_context(lab.player("player alice", alice_invite, lab.port(alice, "bound"), handoff=True))
         alice_port = lab.port(player)
         player.event("ready", resumed=False)
+        gateway_peer = gateway.event("ready", since=gateway_checkpoint, resumed=False).get("peer")
+        require(type(gateway_peer) is int and gateway_peer > 0, "gateway did not report an authenticated peer")
 
         # The expected Core endpoint is quiet. A different actual endpoint knows the relay
         # passphrase and tries the exact helper port; check even ingress is not forwarded.
@@ -382,7 +462,7 @@ def reconnect_and_expire(lab, gateway_port):
             rogue.none("joined", 1.5)
             counters = player.event("counters", since=player.mark(), stage="udp_to_quic")
             require(counters["rx_datagrams"] == 0, "helper received Core traffic from the wrong UDP source")
-        lab.join(alice, alice_port)
+        lab.join_handoff(alice, player, alice_port)
         alice_id = alice.event("joined")["peer"]
         alice.event("relay_role", generation=RELAY_GENERATION)
         roster(alice, [alice_id])
@@ -410,11 +490,13 @@ def reconnect_and_expire(lab, gateway_port):
 
         # Blackhole actual 127.0.0.1 traffic until QUIC times out; then restore it within the lease.
         checkpoint, core_checkpoint = player.mark(), alice.mark()
+        gateway_checkpoint = gateway.mark()
         began = time.monotonic()
         gate.block()
-        player.failure("network_lost", since=checkpoint)
+        player.failure("network_lost", since=checkpoint, retrying=True)
         gate.restore()
         player.event("ready", since=checkpoint, resumed=True)
+        gateway.event("ready", since=gateway_checkpoint, peer=gateway_peer, resumed=True)
         require(time.monotonic() - began < 15, "resume did not stay inside the 15-second lease")
         exchange(alice, bob, alice_id, bob_id, 200)
         fresh = alice.mark()
@@ -436,16 +518,25 @@ def reconnect_and_expire(lab, gateway_port):
         lab.refuse_player("revoked Bob", bob_invite, lab.port(bob, "bound"), "invite_invalid")
         print("Route B: restored the same Core peer/seat and observed live and fresh revocation", flush=True)
 
-        # This time never restore before the lease ends. Status may report a transient loss first;
-        # the still-running original helper must exit rather than silently perform a new Join.
-        checkpoint = player.mark()
-        began = time.monotonic()
+        # Restore after the gateway expires this lease, while the helper is still retrying.
+        # The gateway clocks from last authenticated activity, the helper from transport loss.
+        checkpoint, gateway_checkpoint = player.mark(), gateway.mark()
         gate.block()
-        player.terminal("network_lost", 23, checkpoint)
-        require(time.monotonic() - began < 23, "transport loss exceeded bounded reconnect window")
+        player.failure("network_lost", since=checkpoint, retrying=True)
+        gateway.event("lease_expired", seconds=16, since=gateway_checkpoint, peer=gateway_peer)
+        refusal_checkpoint = gateway.mark()
+        require(player.process.poll() is None, "helper gave up before the expired path could be restored")
         gate.restore()
-        require(not any(item["event"] == "ready" for item in player.events[checkpoint:]), "expired loss silently authorized a tunnel")
-        print("Route B: persistent loss terminated the helper without a fresh Join", flush=True)
+        terminal = player.terminal("network_lost", seconds=5, since=checkpoint)
+        require("Join again" in terminal["message"], "expired resume did not tell the player to Join again")
+        refusal = gateway.event("resume_refused", seconds=5, since=refusal_checkpoint, reason="network_lost")
+        require(type(refusal.get("count")) is int and refusal["count"] > 0,
+                "gateway did not account for the expired resume refusal")
+        require(not any(item["event"] == "ready" for item in player.events[checkpoint:]),
+                "expired loss silently authorized a tunnel")
+        require(not any(item["event"] == "ready" for item in gateway.events[gateway_checkpoint:]),
+                "gateway admitted a tunnel after lease expiry")
+        print("Route B: restored the expired path; gateway refused resume and helper required a fresh Join", flush=True)
 
 
 def audit_integrity(lab, relay_port):
@@ -454,12 +545,16 @@ def audit_integrity(lab, relay_port):
     records = [json.loads(line) for line in original.splitlines()]
     details = [item["details"] for item in records]
     require([item["seq"] for item in details] == list(range(1, len(details) + 1)), "gateway audit sequence is not continuous")
-    events = {item["event"] for item in details}
-    require({"joined", "refused", "resumed", "revoked"} <= events, "gateway audit omitted a lifecycle event")
-    resumed = next(item["subject"] for item in details if item["event"] == "resumed")
-    require(resumed and any(item["event"] == "stopped" and item["reason"] == "network_lost"
-                            and item["subject"] == resumed for item in details),
-            "gateway did not expire the disconnected peer's lease")
+    joined = [item["subject"] for item in details if item["event"] == "joined"]
+    require(len(joined) == 2 and all(isinstance(item, str) and re.fullmatch(r"[0-9a-f]{64}", item) for item in joined)
+            and joined[0] != joined[1], "gateway audit did not preserve two distinct authenticated admissions")
+    alice, bob = joined
+    # Unauthenticated refusals can be aggregated; check the durable authenticated lifecycle.
+    lifecycle = [(item["event"], item["subject"], item["reason"]) for item in details
+                 if item["event"] in ("joined", "resumed", "revoked", "stopped") and item["subject"] is not None]
+    require(lifecycle == [("joined", alice, None), ("joined", bob, None), ("resumed", alice, None),
+                          ("revoked", bob, "invite_revoked"), ("stopped", alice, "network_lost")],
+            "gateway audit did not preserve the resumed, revoked and expired peers' lifecycle")
 
     # Prove a valid audit can reopen, then flip only one hash nibble and require fail-closed startup.
     reserved_file(lab.root / "audit-valid.ndjson", original)
@@ -480,6 +575,7 @@ def audit_integrity(lab, relay_port):
 def run(relay, core, link, probe):
     with tempfile.TemporaryDirectory(prefix="route-b-fixture-") as temp:
         lab = Fixture(Path(temp), relay, core, link, probe)
+        relay_profile_negative(lab)
         with closing(udp()) as reserved:
             relay_port = reserved.getsockname()[1]
         relay_config = reserved_file(lab.root / "relay.conf", f"passphrase = {lab.passphrase}\n"
@@ -490,7 +586,7 @@ def run(relay, core, link, probe):
             with lab.gateway("gateway", config) as gateway:
                 gateway_port = lab.port(gateway)
                 admission_negatives(lab, gateway_port)
-                reconnect_and_expire(lab, gateway_port)
+                reconnect_and_expire(lab, gateway, gateway_port)
             require(real_relay.process.poll() is None, "real relay exited early")
             audit_integrity(lab, relay_port)
         for child in lab.monitored:

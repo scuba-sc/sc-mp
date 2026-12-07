@@ -74,7 +74,7 @@ sco-relay (transport host, peer 1, never a player)
 
 | Threat | Default and tradeoff |
 | --- | --- |
-| Impersonation, DNS manipulation, or public-leg snooping | Use QUIC/TLS 1.3 with a versioned application protocol ID and exact SHA-256 server SPKI pin from the invite. Check certificate validity and configured identity; no first-use trust, plaintext fallback, or 0-RTT credentials/data. The player must trust the channel used to get the invite. A bad pin is terminal, even if this prevents an otherwise valid connection. Public observers can still see endpoints, lengths and timing. |
+| Impersonation, DNS manipulation, or public-leg snooping | Use QUIC/TLS 1.3 with a versioned application protocol ID and exact SHA-256 server SPKI pin from the invite. Share a single dial deadline across resolved addresses and check validity, name and pin on each attempt before transmitting credentials. Identity mismatch is terminal, even if a later address might work. No first-use trust, redirects, plaintext fallback or 0-RTT data. Public observers can still see endpoints, lengths and timing. |
 | Stolen invite, replay, or stale authorization | Random bearer credentials (at least 128 bits), per-player expiry, one active tunnel per token, fresh authenticated control, and short, single-use resume tickets. A duplicate ordinary admission cannot evict a live connection. A stolen usable invite can still be used by its holder; revocation and expiry bound the exposure. No default persistence of credentials. |
 | Using the helper as a proxy, or bouncing through the public listener to another target | No remote target in the data/control frame. Only the selected gateway can be dialed; no redirects. The player helper binds exact IPv4 loopback; the gateway forwards bounded Core frames only to an operator-fixed loopback relay on the same host. It does not forward raw IP, generic UDP, or commands. Give the gateway public bind rights only on its service port. Isolate/firewall the relay port from every external interface and exclude direct clients from this relay instance; existing `ScopedTransport` stays enabled but does not by itself make a wildcard relay bind private. |
 | Local port squatting or a wrong local process | The launcher verifies child executable/identity and controls handoff with inherited private handles; it checks the live owner of the bound helper port and authorizes only the expected local peer tuple. Reject unexpected sources and never use first UDP sender as proof. The private-session exchange then still has to authenticate the relay. A hostile administrator or compromised trusted in-process code is outside this boundary; loopback is not a general same-user sandbox. |
@@ -106,6 +106,18 @@ may retransmit reliable units; there is no new chat replay or delivery receipt.
 | QUIC data | Same complete-frame queue limit per direction; a too-large Core frame is carried in at most two independently droppable tunnel fragments. Cap each fragment payload at 1,024 bytes; negotiate DATAGRAM support and enough capacity for that payload plus the versioned envelope, without IP fragmentation. Identify fragments by connection epoch and datagram sequence; validate lengths/indices and reject stale, duplicate or inconsistent fragments. Hold at most 16 incomplete frames per peer per direction (250 ms from first fragment); evict the oldest when full, discard a partial frame without forwarding on loss/expiry, and count it. Bound the library's own data buffers and count local congestion/transport drops separately from network loss. |
 | QUIC control, admission and fan-out | One ordered control stream, control messages capped at 4 KiB and bounded pending writes; close on malformed/overlong or stalled control rather than blocking data or other players. Bound handshakes globally and per source before authentication. Reserve and fairly service independent authorized peers; the relay's 15-player ceiling also caps gateway active leases. |
 
+The queue handed to Quinn is separate from application forwarding queues.
+Only one application fragment may be awaiting Quinn dequeue. If that fragment
+is still queued after 100 ms, or approaches its original 250 ms expiry sooner,
+the helper abandons the original datagram and evicts the queued fragment with
+an ignored marker. If the current path cannot fit the marker, the helper
+closes the tunnel instead. `drop_quinn_expired` is the sender-side count of
+those abandoned datagrams, included in `drop_expired`, not a delivery report.
+This watchdog governs the Quinn application FIFO, not frames already handed
+to the socket or delay on the network; timer precision depends on scheduling.
+An impaired QUIC fixture blackholes actual datagrams and ACKs, requires the
+counter to fire, restores the path and checks that stale data does not escape.
+
 The lab interface is `sco-route-b gateway --config FILE` and
 `sco-route-b player --invite-file FILE --local-port PORT --local-peer-port PORT`.
 The second port is the expected sender on `127.0.0.1`, already bound by the lab
@@ -126,6 +138,14 @@ Rates, fragment losses, delivered samples and unconfirmed application delivery
 are not interchangeable. Reports do not export tokens, pins, addresses or
 payloads.
 
+Status writes run on a dedicated writer, with separate bounded capacity for
+lifecycle records and counters. Backpressure on stderr does not stall packet
+forwarding. When capacity is exhausted, the consumer may see a `status_loss`
+event with redacted record counts; shutdown only waits briefly for the writer.
+The gateway reports aggregate `refusals` and separate `lease_expired` and
+`resume_refused` records so a terminal retry refusal is distinguishable from
+running out of time locally.
+
 ## Reconnect and failures
 
 `listening` -> `connecting` -> `tunnel_ready` -> `joined`. A lost authenticated
@@ -144,6 +164,9 @@ relay restart, new gateway epoch, expired lease, explicit Leave, local admission
 loss or revocation ends the attempt. Any fresh session requires explicit Join.
 A relay seat may remain occupied until Core's existing timeout if no clean
 Leave arrived; do not recycle it based on a crashed helper's claim.
+If the gateway refuses a resume because its lease is no longer available, the
+helper stops and tells the player to Join again. It never falls back to a fresh
+admission. A bad proof for the current lease is refused separately.
 
 | Reason | Player message / next action |
 | --- | --- |
@@ -162,8 +185,10 @@ Leave arrived; do not recycle it based on a crashed helper's claim.
 
 Build the draft with
 `cargo build --locked --manifest-path platform3/community-internet/transport/Cargo.toml`.
-Run the real `sco-relay --loopback CONFIG` as the gateway backend; the default
-LAN/VPN listener is unchanged.
+Run the real `sco-relay --loopback CONFIG` as the gateway backend. This mode
+requires the stock `peer_timeout_ms` of 30000 before binding, so the gateway
+cannot recycle a seat while a longer-configured relay timeout still holds it.
+The default LAN/VPN listener is unchanged.
 
 The gateway config is JSON with `listen`, `relay` (exact `127.0.0.1:PORT`),
 `certificate` and `private_key` (PEM), `relay_passphrase_file`, `tokens_file`,
@@ -197,6 +222,11 @@ edits, reordering and truncation can be detected; an operator holding the audit
 key can still forge records since the last protected checkpoint. No addresses,
 player names, tokens, passphrases, chat or pose content in this log. Bound audit
 storage and surface an explicit unhealthy state if it cannot record admissions.
+Unauthenticated refusals are reported in bounded aggregates, not one durable
+record per request. The gateway persists known-invite refusals at most once
+per second and spends at most 16 KiB per journal on them. The refusal budget
+cannot consume the 4 MiB lifecycle budget or its reserved shutdown record.
+Genuine audit write and integrity failures still fail closed.
 
 **P3-MP-020 follow-up (sc-offline).** Keep ordinary offline admission and the
 firewall unchanged; Route B adds no gateway range to `multiplayer_allow`.

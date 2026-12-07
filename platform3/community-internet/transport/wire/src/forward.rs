@@ -13,6 +13,89 @@ use tokio::time::{sleep_until, Instant};
 
 const MAX_QUEUED: usize = 32;
 const MAX_QUEUED_BYTES: usize = 44_800;
+const QUINN_DWELL: Duration = Duration::from_millis(100);
+const QUINN_POLL: Duration = Duration::from_millis(1);
+const QUINN_MARGIN: Duration = Duration::from_millis(5);
+
+struct Tx {
+    active: Option<Timed<Encoded>>,
+    pending_until: Option<Instant>,
+    empty_space: usize,
+    purge_marker: Option<Bytes>,
+}
+
+impl Tx {
+    fn new(conn: &Connection) -> Result<Self, Failure> {
+        let empty_space = conn.datagram_send_buffer_space();
+        if empty_space < MIN_QUIC_DATAGRAM {
+            return Err(Failure::VersionMismatch);
+        }
+        Ok(Self { active: None, pending_until: None, empty_space, purge_marker: None })
+    }
+
+    fn pump(&mut self, conn: &Connection, queue: &mut Queue<Encoded>, now: Instant, up: &mut Counters)
+        -> Result<Option<Instant>, Failure>
+    {
+        if let Some(until) = self.pending_until {
+            if conn.datagram_send_buffer_space() == self.empty_space {
+                // Quinn has dequeued this fragment into QUIC. This is not a delivery receipt.
+                up.tx_fragments = up.tx_fragments.saturating_add(1);
+                self.pending_until = None;
+                let frame = &mut self.active.as_mut().unwrap().value;
+                if let Some(next) = frame.second.take() {
+                    frame.first = next;
+                } else {
+                    self.active = None;
+                    up.tx_datagrams = up.tx_datagrams.saturating_add(1);
+                }
+            } else if now >= until {
+                self.active = None;
+                self.pending_until = None;
+                up.discard(Discard::QuinnExpired, 1);
+                // Only one application fragment is pending. Submitting a marker of the whole
+                // empty FIFO capacity evicts it atomically under Quinn's own queue lock. The
+                // next real fragment can supersede this marker the same way; peers never
+                // forward an all-zero marker. If the path cannot fit it, close this tunnel
+                // rather than allowing any of its queued fragments to resume transmission.
+                let marker = self.purge_marker.get_or_insert_with(|| Bytes::from(vec![0; self.empty_space]));
+                if conn.send_datagram(marker.clone()).is_err() {
+                    conn.close(1_u32.into(), b"");
+                    return Err(Failure::NetworkLost);
+                }
+            } else {
+                return Ok(Some(until.min(now + QUINN_POLL)));
+            }
+        }
+
+        queue.expire(now, up);
+        loop {
+            if self.active.is_none() {
+                self.active = queue.pop();
+            }
+            let Some(item) = &self.active else { return Ok(None) };
+            // Leave scheduler margin before the original forwarding deadline. At most one
+            // fragment is handed to Quinn at a time, not a second application FIFO.
+            if now + QUINN_MARGIN >= item.expires {
+                self.active = None;
+                up.discard(Discard::Expired, 1);
+                continue;
+            }
+            match conn.send_datagram(item.value.first.clone()) {
+                Ok(()) => {
+                    let until = (item.expires - QUINN_MARGIN).min(now + QUINN_DWELL);
+                    self.pending_until = Some(until);
+                    return Ok(Some(until.min(now + QUINN_POLL)));
+                }
+                Err(SendDatagramError::TooLarge) => {
+                    self.active = None;
+                    up.discard(Discard::Quinn, 1);
+                }
+                Err(SendDatagramError::ConnectionLost(_)) => return Err(Failure::NetworkLost),
+                Err(_) => return Err(Failure::VersionMismatch),
+            }
+        }
+    }
+}
 
 struct Timed<T> {
     value: T,
@@ -63,6 +146,7 @@ impl<T> Queue<T> {
 struct Path<'a> {
     outbound: Queue<Encoded>,
     inbound: Queue<Bytes>,
+    tx: Tx,
     fragments: Reassembly,
     metrics: &'a Metrics,
 }
@@ -70,7 +154,8 @@ struct Path<'a> {
 impl Drop for Path<'_> {
     fn drop(&mut self) {
         let [up, down] = &mut *self.metrics.stages.lock().unwrap();
-        up.discard(Discard::Closed, self.outbound.frames.len() as u64);
+        let in_flight = usize::from(self.tx.active.is_some());
+        up.discard(Discard::Closed, (self.outbound.frames.len() + in_flight) as u64);
         down.discard(Discard::Closed, (self.inbound.frames.len() + self.fragments.len()) as u64);
     }
 }
@@ -122,7 +207,10 @@ pub async fn forward(
     }
 
     let now = Instant::now();
-    let mut path = Path { outbound: Queue::new(), inbound: Queue::new(), fragments: Reassembly::new(now), metrics };
+    let mut path = Path {
+        outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(conn)?,
+        fragments: Reassembly::new(now), metrics,
+    };
     let mut rate = Rate::new(now);
     let mut seq = 0u64;
     let mut awaiting_reply: Option<Instant> = None;
@@ -133,25 +221,20 @@ pub async fn forward(
     enum Event {
         UdpRead(io::Result<usize>),
         QuinnRead(Result<Bytes, quinn::ConnectionError>),
-        QuinnWrite(Option<Result<(), SendDatagramError>>),
         UdpWrite(Option<io::Result<usize>>),
         Timer,
     }
 
     loop {
-        let expiry = match (path.fragments.deadline(), awaiting_reply) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        let send_wake = {
+            let up = &mut metrics.stages.lock().unwrap()[0];
+            path.tx.pump(conn, &mut path.outbound, Instant::now(), up)?
         };
-        let to_quinn = path.outbound.front();
+        let expiry = [path.fragments.deadline(), awaiting_reply, send_wake].into_iter().flatten().min();
         let to_udp = path.inbound.front();
         let event = tokio::select! {
             result = udp.recv(&mut udp_buf) => Event::UdpRead(result),
             result = conn.read_datagram() => Event::QuinnRead(result),
-            result = async {
-                let item = to_quinn.unwrap();
-                before(item.expires, conn.send_datagram_wait(item.value.first.clone())).await
-            }, if to_quinn.is_some() => Event::QuinnWrite(result),
             result = async {
                 let item = to_udp.unwrap();
                 before(item.expires, udp.send(&item.value)).await
@@ -183,31 +266,15 @@ pub async fn forward(
             }
             Event::UdpRead(Err(_)) => return Err(udp_failure),
             Event::QuinnRead(Ok(wire)) => {
+                if wire.first() == Some(&0) && wire.iter().all(|&byte| byte == 0) {
+                    continue;
+                }
                 if let Some(frame) = path.fragments.ingest(wire, now, down) {
                     let size = frame.len();
                     path.inbound.push(frame, size, now, down);
                 }
             }
             Event::QuinnRead(Err(_)) => return Err(Failure::NetworkLost),
-            Event::QuinnWrite(Some(Ok(()))) => {
-                up.tx_fragments = up.tx_fragments.saturating_add(1);
-                let frame = &mut path.outbound.frames.front_mut().unwrap().value;
-                if let Some(next) = frame.second.take() {
-                    frame.first = next;
-                } else {
-                    let _ = path.outbound.pop();
-                    up.tx_datagrams = up.tx_datagrams.saturating_add(1);
-                }
-            }
-            Event::QuinnWrite(Some(Err(err))) => {
-                let _ = path.outbound.pop();
-                up.discard(Discard::Quinn, 1);
-                match err {
-                    SendDatagramError::TooLarge => (),
-                    SendDatagramError::ConnectionLost(_) => return Err(Failure::NetworkLost),
-                    _ => return Err(Failure::VersionMismatch),
-                }
-            }
             Event::UdpWrite(Some(result)) => {
                 let size = path.inbound.pop().unwrap().size;
                 if !matches!(result, Ok(n) if n == size) {
@@ -222,7 +289,7 @@ pub async fn forward(
             Event::Timer if awaiting_reply.is_some_and(|until| until <= now) => {
                 return Err(Failure::RelayDown);
             }
-            Event::Timer | Event::QuinnWrite(None) | Event::UdpWrite(None) => (),
+            Event::Timer | Event::UdpWrite(None) => (),
         }
         path.outbound.expire(now, up);
         path.inbound.expire(now, down);

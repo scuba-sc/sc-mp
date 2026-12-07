@@ -94,7 +94,9 @@ build/server/sco-relay my.conf
 
 With the [draft same-host gateway](../docs/internet-route-b.md), use
 `sco-relay --loopback my.conf` to keep this listener off the LAN and internet.
-The switch does not change the relay protocol, roster, or `ScopedTransport`.
+The switch leaves the wire, roster and `ScopedTransport` intact. It requires
+the stock `peer_timeout_ms` of 30000 before binding, to match the gateway's
+seat reservation. The ordinary LAN/VPN mode still accepts a configured timeout.
 
 To validate an operator-supplied config without starting the relay, run:
 

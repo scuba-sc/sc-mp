@@ -37,6 +37,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(750);
 const RELAY_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
 const METRICS_PERIOD: Duration = Duration::from_secs(1);
+const REFUSAL_PERIOD: Duration = Duration::from_secs(1);
 const ACTIVITY_PERIOD: Duration = Duration::from_millis(250);
 const TOKEN_REFRESH: Duration = Duration::from_millis(500);
 const RESUME_WINDOW: Duration = Duration::from_secs(15);
@@ -208,16 +209,22 @@ fn unix_now() -> Result<u64, Failure> {
 
 struct Reservation {
     verifier: Secret,
-    ticket: Option<Secret>,
+    ticket: ResumeTicket,
     authenticated_at: Instant,
     hold_until: Instant,
+}
+
+enum ResumeTicket {
+    Live(Secret),
+    Expired(Secret),
+    Retired,
 }
 
 impl Reservation {
     fn new(verifier: Secret, ticket: Secret, authenticated_at: Instant) -> Self {
         Self {
             verifier,
-            ticket: Some(ticket),
+            ticket: ResumeTicket::Live(ticket),
             authenticated_at,
             hold_until: authenticated_at,
         }
@@ -227,6 +234,16 @@ impl Reservation {
         now.saturating_duration_since(self.authenticated_at) < RESUME_WINDOW
     }
 
+    fn expire(&mut self, now: Instant) -> bool {
+        if !self.recent(now) {
+            if let ResumeTicket::Live(ticket) = self.ticket {
+                self.ticket = ResumeTicket::Expired(ticket);
+                return true;
+            }
+        }
+        false
+    }
+
     fn stopped_forwarding(&mut self, at: Option<Instant>) {
         if let Some(at) = at {
             self.hold_until = at + RELAY_SEAT_TIMEOUT;
@@ -234,7 +251,7 @@ impl Reservation {
     }
 
     fn released(&self, now: Instant) -> bool {
-        self.ticket.is_none() && now >= self.hold_until
+        !matches!(self.ticket, ResumeTicket::Live(_)) && now >= self.hold_until
     }
 }
 
@@ -252,22 +269,27 @@ fn admission_plan<'a>(
     now: Instant,
 ) -> Result<Plan, Failure> {
     let seats = leases.len();
+    let mut wrong_proof = false;
     for (index, lease) in leases.enumerate() {
         if !bool::from(lease.verifier.ct_eq(verifier)) {
             continue;
         }
-        if let Some(ticket) = lease.ticket.as_ref() {
-            return match proof {
-                None => Err(Failure::HandoffRefused),
-                Some(proof) if lease.recent(now) && bool::from(ticket.ct_eq(proof)) => {
-                    Ok(Plan::Resume(index))
+        match (&lease.ticket, proof) {
+            (ResumeTicket::Live(_), None) => return Err(Failure::HandoffRefused),
+            (ResumeTicket::Live(ticket) | ResumeTicket::Expired(ticket), Some(proof)) => {
+                if bool::from(ticket.ct_eq(proof)) {
+                    return match lease.ticket {
+                        ResumeTicket::Live(_) if lease.recent(now) => Ok(Plan::Resume(index)),
+                        _ => Err(Failure::NetworkLost),
+                    };
                 }
-                Some(_) => Err(Failure::HandoffRefused),
-            };
+                wrong_proof = true;
+            }
+            _ => {}
         }
     }
     if proof.is_some() {
-        Err(Failure::HandoffRefused)
+        Err(if wrong_proof { Failure::HandoffRefused } else { Failure::NetworkLost })
     } else if seats >= max_players {
         Err(Failure::ServerFull)
     } else {
@@ -428,7 +450,7 @@ async fn tunnel(
         (kind, stopped_at)
     };
     if let ExitKind::Refused(reason) = kind {
-        emit_failure(reason, Some(peer));
+        emit(json!({"event": "failure", "peer": peer, "reason": reason, "message": reason.message()}));
         send_refusal(conn, send, reason).await;
     } else {
         conn.close(1u8.into(), b"");
@@ -491,9 +513,49 @@ async fn send_refusal(conn: Connection, mut send: SendStream, reason: Failure) {
 }
 
 #[derive(Default)]
+struct RefusalReports {
+    unauthenticated: u64,
+    authenticated: u64,
+    resume_lost: u64,
+    next_audit: Option<Instant>,
+}
+
+impl RefusalReports {
+    // A known invite may get a durable refusal, but not on the input clock.
+    fn note(&mut self, authenticated: bool, reason: Failure, now: Instant) -> bool {
+        if !authenticated {
+            self.unauthenticated = self.unauthenticated.saturating_add(1);
+            return false;
+        }
+        self.authenticated = self.authenticated.saturating_add(1);
+        if reason == Failure::NetworkLost {
+            self.resume_lost = self.resume_lost.saturating_add(1);
+        }
+        if self.next_audit.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next_audit = Some(now + REFUSAL_PERIOD);
+        true
+    }
+
+    fn emit(&mut self) {
+        let unauthenticated = std::mem::take(&mut self.unauthenticated);
+        let authenticated = std::mem::take(&mut self.authenticated);
+        let resume_lost = std::mem::take(&mut self.resume_lost);
+        if unauthenticated != 0 || authenticated != 0 {
+            emit(json!({"event": "refusals", "unauthenticated": unauthenticated, "authenticated": authenticated}));
+        }
+        if resume_lost != 0 {
+            emit(json!({"event": "resume_refused", "reason": Failure::NetworkLost, "count": resume_lost}));
+        }
+    }
+}
+
+#[derive(Default)]
 struct Pending {
     tasks: JoinSet<(IpAddr, Option<Control>)>,
     by_ip: HashMap<IpAddr, usize>,
+    reports: RefusalReports,
 }
 
 impl Pending {
@@ -549,6 +611,7 @@ impl Gateway {
     async fn service(&mut self, endpoint: &Endpoint, pending: &mut Pending) -> Result<(), Failure> {
         let mut activity = periodic(ACTIVITY_PERIOD);
         let mut refresh = periodic(TOKEN_REFRESH);
+        let mut reports = periodic(REFUSAL_PERIOD);
         let shutdown = shutdown_signal();
         tokio::pin!(shutdown);
         loop {
@@ -560,6 +623,7 @@ impl Gateway {
                     self.maintain().await?;
                 }
                 _ = activity.tick() => self.maintain().await?,
+                _ = reports.tick() => pending.reports.emit(),
                 finished = pending.tasks.join_next(), if !pending.tasks.is_empty() => {
                     let (ip, control) = finished.ok_or(Failure::Configuration)?.map_err(|_| Failure::Configuration)?;
                     if let Some(control) = control {
@@ -591,7 +655,7 @@ impl Gateway {
             if let Some(active) = lease.active.as_mut() {
                 active.sample(&mut lease.reservation, now);
             }
-            if lease.reservation.ticket.is_none() {
+            if !matches!(lease.reservation.ticket, ResumeTicket::Live(_)) {
                 continue;
             }
             let stop = match self.tokens.find(&lease.reservation.verifier) {
@@ -600,7 +664,7 @@ impl Gateway {
                 _ => Some(Failure::InviteRevoked),
             };
             if let Some(reason) = stop {
-                lease.reservation.ticket = None;
+                lease.reservation.ticket = ResumeTicket::Retired;
                 if let Some(active) = lease.active.as_mut() {
                     active.request_stop(Stop::Refuse(reason));
                 }
@@ -620,7 +684,7 @@ impl Gateway {
                 let active = lease.active.take().expect("finished active tunnel");
                 let exit = active.task.await.map_err(|_| Failure::Configuration)?;
                 lease.reservation.stopped_forwarding(exit.forwarding_stopped_at);
-                if lease.reservation.ticket.is_some() {
+                if matches!(lease.reservation.ticket, ResumeTicket::Live(_)) {
                     match exit.kind {
                         ExitKind::Suspended => {
                             emit(json!({"event": "state", "state": "suspended", "peer": lease.peer}));
@@ -630,11 +694,12 @@ impl Gateway {
                     }
                 }
             }
-            if lease.active.is_none() && lease.reservation.ticket.is_some() && !lease.reservation.recent(now) {
-                stopped_reason = Some(Some(Failure::NetworkLost));
-            }
-            if let Some(reason) = stopped_reason {
-                lease.reservation.ticket = None;
+            if lease.active.is_none() && stopped_reason.is_none() && lease.reservation.expire(now) {
+                let peer = lease.peer;
+                self.audit(Event::Stopped, index, Some(Failure::NetworkLost))?;
+                emit(json!({"event": "lease_expired", "peer": peer}));
+            } else if let Some(reason) = stopped_reason {
+                lease.reservation.ticket = ResumeTicket::Retired;
                 self.audit(Event::Stopped, index, reason)?;
             }
             let lease = &self.leases[index];
@@ -712,7 +777,7 @@ impl Gateway {
             }
             Plan::Resume(index) => {
                 let lease = &mut self.leases[index];
-                lease.reservation.ticket = None; // Consume before giving up the old forwarder.
+                lease.reservation.ticket = ResumeTicket::Retired; // Consume before giving up the old forwarder.
                 if let Some(mut active) = lease.active.take() {
                     active.request_stop(Stop::Replace);
                     let exit = active.task.await.map_err(|_| Failure::Configuration)?;
@@ -724,13 +789,13 @@ impl Gateway {
                     };
                     if let Some(reason) = stopped {
                         sealed(self.audit.record(Event::Stopped, Some(&lease.id), reason))?;
-                        return Self::refuse(&mut self.audit, ip, control, pending, id, Failure::HandoffRefused).await;
+                        return Self::refuse(&mut self.audit, ip, control, pending, id, Failure::NetworkLost).await;
                     }
                 }
                 if !drain_relay(&lease.relay) {
                     return Self::refuse(&mut self.audit, ip, control, pending, id, Failure::RelayDown).await;
                 }
-                lease.reservation.ticket = Some(ticket);
+                lease.reservation.ticket = ResumeTicket::Live(ticket);
                 lease.reservation.authenticated_at = control.authenticated_at;
                 index
             }
@@ -764,11 +829,12 @@ impl Gateway {
         id: Option<&str>,
         reason: Failure,
     ) -> Result<(), Failure> {
-        if let Err(unhealthy) = sealed(audit.record(Event::Refused, id, Some(reason))) {
-            send_refusal(control.conn, control.send, unhealthy).await;
-            return Err(unhealthy);
+        if pending.reports.note(id.is_some(), reason, Instant::now()) {
+            if let Err(unhealthy) = sealed(audit.record(Event::Refused, id, Some(reason))) {
+                send_refusal(control.conn, control.send, unhealthy).await;
+                return Err(unhealthy);
+            }
         }
-        emit_failure(reason, None);
         pending.refuse(ip, control, reason);
         Ok(())
     }
@@ -807,15 +873,6 @@ fn sealed<T>(result: Result<T, Failure>) -> Result<T, Failure> {
         crate::state("audit_unhealthy");
     }
     result
-}
-
-fn emit_failure(reason: Failure, peer: Option<u64>) {
-    match peer {
-        Some(peer) => emit(json!({
-            "event": "failure", "peer": peer, "reason": reason, "message": reason.message()
-        })),
-        None => crate::failure(reason, false),
-    }
 }
 
 async fn shutdown_signal() -> Result<(), Failure> {
@@ -880,10 +937,12 @@ mod tests {
         let now = Instant::now();
         let mut leases = [Reservation::new([1; 32], [2; 32], now)];
         assert_eq!(plan(&leases, 1, None, now), Err(Failure::HandoffRefused));
-        assert_eq!(plan(&leases, 3, Some(2), now), Err(Failure::HandoffRefused));
-        assert_eq!(plan(&leases, 1, Some(2), now + RESUME_WINDOW), Err(Failure::HandoffRefused));
+        assert_eq!(plan(&leases, 3, Some(2), now), Err(Failure::NetworkLost));
+        assert_eq!(plan(&leases, 1, Some(3), now), Err(Failure::HandoffRefused));
+        assert_eq!(plan(&leases, 1, Some(2), now + RESUME_WINDOW), Err(Failure::NetworkLost));
+        assert_eq!(plan(&leases, 1, Some(3), now + RESUME_WINDOW), Err(Failure::HandoffRefused));
         assert_eq!(plan(&leases, 1, Some(2), now + RESUME_WINDOW - Duration::from_millis(1)), Ok(Plan::Resume(0)));
-        leases[0].ticket = Some([3; 32]);
+        leases[0].ticket = ResumeTicket::Live([3; 32]);
         assert_eq!(plan(&leases, 1, Some(2), now), Err(Failure::HandoffRefused));
         assert_eq!(plan(&leases, 1, Some(3), now), Ok(Plan::Resume(0)));
     }
@@ -895,11 +954,43 @@ mod tests {
         let last_send = now + Duration::from_secs(4);
         leases[0].stopped_forwarding(Some(last_send));
         assert_eq!(plan(&leases, 3, None, now + RESUME_WINDOW), Err(Failure::ServerFull));
-        leases[0].ticket = None;
+        assert!(leases[0].expire(now + RESUME_WINDOW));
+        assert!(!leases[0].expire(now + RESUME_WINDOW));
         assert!(!leases[0].released(now + RESUME_WINDOW));
-        assert_eq!(plan(&leases, 1, Some(2), now + RESUME_WINDOW), Err(Failure::HandoffRefused));
+        assert_eq!(plan(&leases, 1, Some(2), now + RESUME_WINDOW), Err(Failure::NetworkLost));
+        assert_eq!(plan(&leases, 1, Some(3), now + RESUME_WINDOW), Err(Failure::HandoffRefused));
         assert_eq!(plan(&leases, 1, None, now + RESUME_WINDOW), Err(Failure::ServerFull));
         assert!(leases[0].released(last_send + RELAY_SEAT_TIMEOUT));
+        assert_eq!(plan(&[], 1, Some(2), last_send + RELAY_SEAT_TIMEOUT), Err(Failure::NetworkLost));
         assert_eq!(plan(&[], 1, None, last_send + RELAY_SEAT_TIMEOUT), Ok(Plan::Join));
+    }
+
+    #[test]
+    fn retained_expired_seat_does_not_shadow_a_fresh_explicit_join() {
+        let now = Instant::now();
+        let after = now + RESUME_WINDOW;
+        let mut old = Reservation::new([1; 32], [2; 32], now);
+        assert!(old.expire(after));
+        let leases = [old, Reservation::new([1; 32], [3; 32], after)];
+        assert_eq!(plan(&leases, 1, Some(2), after), Err(Failure::NetworkLost));
+        assert_eq!(plan(&leases, 1, Some(3), after), Ok(Plan::Resume(1)));
+    }
+
+    #[test]
+    fn refusal_burst_cannot_spend_durable_budget_or_hide_expired_resume_evidence() {
+        let mut reports = RefusalReports::default();
+        let now = Instant::now();
+        for _ in 0..10_000 {
+            assert!(!reports.note(false, Failure::InviteInvalid, now));
+        }
+        assert!(reports.note(true, Failure::HandoffRefused, now));
+        for _ in 0..10_000 {
+            assert!(!reports.note(true, Failure::HandoffRefused, now));
+        }
+        assert!(!reports.note(true, Failure::NetworkLost, now));
+        assert_eq!(reports.unauthenticated, 10_000);
+        assert_eq!(reports.authenticated, 10_002);
+        assert_eq!(reports.resume_lost, 1);
+        assert!(reports.note(true, Failure::ServerFull, now + REFUSAL_PERIOD));
     }
 }

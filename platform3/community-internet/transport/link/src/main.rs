@@ -74,13 +74,15 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match result {
+    let exit = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             failure(reason, false);
             ExitCode::FAILURE
         }
-    }
+    };
+    route_b_wire::flush_status(std::time::Duration::from_millis(200));
+    exit
 }
 
 fn failure(reason: Failure, retrying: bool) {

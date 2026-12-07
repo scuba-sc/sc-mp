@@ -2,7 +2,7 @@
 use std::{path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use route_b_wire::Failure;
+use route_b_wire::{Failure, QUINN_TX_BUFFER_BYTES};
 use rustls::{
     CertificateError, DigitallySignedStruct, Error, SignatureScheme,
     client::{Resumption, danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier}},
@@ -32,7 +32,7 @@ fn transport(incoming_control: bool) -> Arc<quinn::TransportConfig> {
         .min_mtu(1_200)
         .mtu_discovery_config(None)
         .datagram_receive_buffer_size(Some(44_800))
-        .datagram_send_buffer_size(44_800);
+        .datagram_send_buffer_size(QUINN_TX_BUFFER_BYTES);
     Arc::new(config)
 }
 
@@ -45,6 +45,13 @@ pub(crate) fn gateway_config(
         .collect::<Result<Vec<_>, _>>().map_err(|_| Failure::Configuration)?;
     let pem = crate::read_bounded(private_key, TLS_FILE_LIMIT).map_err(|_| Failure::Configuration)?;
     let key = PrivateKeyDer::from_pem_slice(&pem).map_err(|_| Failure::Configuration)?;
+    server_config(chain, key)
+}
+
+fn server_config(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<quinn::ServerConfig, Failure> {
     let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13]).map_err(|_| Failure::Configuration)?
         .with_no_client_auth()
@@ -147,5 +154,120 @@ impl ServerCertVerifier for PinnedIdentity {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_server(name: &str) -> (quinn::Endpoint, [u8; 32]) {
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    let rcgen::CertifiedKey { cert, key_pair } =
+        rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
+    let pin = Sha256::digest(key_pair.public_key_der()).into();
+    let key = PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into();
+    let config = server_config(vec![cert.der().clone()], key).unwrap();
+    (quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap(), pin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use route_b_wire::{Metrics, forward};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::{
+        net::UdpSocket,
+        time::{sleep, timeout},
+    };
+
+    #[tokio::test]
+    async fn blackholed_quinn_fifo_expires_without_releasing_stale_core_frames() {
+        const NAME: &str = "route-b.test";
+        let (server, pin) = test_server(NAME);
+        let server_addr = server.local_addr().unwrap();
+        let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let client_addr = client.local_addr().unwrap();
+        let gate = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let gate_addr = gate.local_addr().unwrap();
+        let blocked = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let gate_task = tokio::spawn({
+            let blocked = Arc::clone(&blocked);
+            let dropped = Arc::clone(&dropped);
+            async move {
+                let mut bytes = [0; 65_536];
+                loop {
+                    let (len, source) = gate.recv_from(&mut bytes).await.unwrap();
+                    let to = if source == server_addr { client_addr } else {
+                        assert_eq!(source, client_addr);
+                        server_addr
+                    };
+                    if blocked.load(Ordering::Acquire) {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        gate.send_to(&bytes[..len], to).await.unwrap();
+                    }
+                }
+            }
+        });
+        let config = player_config(pin, Arc::new(AtomicBool::new(false))).unwrap();
+        let (sending, receiving) = timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                async { client.connect_with(config, gate_addr, NAME).unwrap().await.unwrap() },
+                async { server.accept().await.unwrap().await.unwrap() },
+            )
+        }).await.expect("complete real pinned QUIC handshake");
+        let core = crate::local_udp(0).unwrap();
+        let proxy = crate::local_udp(0).unwrap();
+        proxy.connect(core.local_addr().unwrap()).await.unwrap();
+        core.connect(proxy.local_addr().unwrap()).await.unwrap();
+        let metrics = Arc::new(Metrics::default());
+        let pump = tokio::spawn({
+            let metrics = Arc::clone(&metrics);
+            async move { forward(&sending, &proxy, &metrics, Failure::HandoffRefused, None).await }
+        });
+
+        // The gate drops actual encrypted UDP, including acknowledgements. Enough distinct
+        // Core datagrams enter to fill the sender's congestion window and keep a fragment in
+        // Quinn's FIFO. Expect that specific watchdog, not only ordinary application expiry.
+        blocked.store(true, Ordering::Release);
+        let mut frame = [0_u8; 1_000];
+        frame[..6].copy_from_slice(b"SCON\x01\x06");
+        frame[24..28].copy_from_slice(&956_u32.to_le_bytes());
+        for _ in 0..32 {
+            for _ in 0..3 {
+                core.send(&frame).await.unwrap();
+            }
+            sleep(Duration::from_millis(1)).await;
+        }
+        timeout(Duration::from_secs(2), async {
+            while metrics.expired_quinn_datagrams() == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("blackhole must expire at least one Quinn FIFO datagram");
+        assert!(dropped.load(Ordering::Relaxed) > 0);
+        sleep(Duration::from_millis(300)).await;
+        blocked.store(false, Ordering::Release);
+
+        frame[28] = 1;
+        // Send fresh work only after the stale FIFO entry had a chance to escape. Ignore the
+        // eviction marker; any application fragment carrying the old payload is a regression.
+        let wait = async {
+            while let Ok(Ok(datagram)) = timeout(Duration::from_millis(250), receiving.read_datagram()).await {
+                assert_eq!(datagram.first(), Some(&0), "stale FIFO payload escaped on restoration");
+            }
+        };
+        wait.await;
+        timeout(Duration::from_secs(2), async {
+            loop {
+                core.send(&frame).await.unwrap();
+                if let Ok(Ok(datagram)) = timeout(Duration::from_millis(100), receiving.read_datagram()).await
+                    && datagram.first() == Some(&1)
+                {
+                    assert_eq!(datagram.get(12 + 28), Some(&1));
+                    break;
+                }
+            }
+        }).await.expect("same QUIC path still delivers fresh data");
+        pump.abort();
+        gate_task.abort();
     }
 }

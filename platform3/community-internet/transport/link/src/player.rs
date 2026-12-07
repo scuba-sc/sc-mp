@@ -111,10 +111,9 @@ fn send_handoff(port: u16, passphrase: &str) -> Result<(), Failure> {
 }
 
 struct Remote<'a> {
-    endpoint: quinn::Endpoint,
-    address: SocketAddr,
+    endpoints: [Option<quinn::Endpoint>; 2],
+    addresses: Vec<SocketAddr>,
     invite: &'a Invite,
-    failed_identity: Arc<AtomicBool>,
 }
 
 struct Active {
@@ -130,17 +129,46 @@ enum AttemptError {
 }
 
 impl Remote<'_> {
+    fn new(invite: &Invite, addresses: Vec<SocketAddr>) -> Remote<'_> {
+        let bind = |address| quinn::Endpoint::client(address).ok();
+        let v4 = addresses.iter().any(SocketAddr::is_ipv4)
+            .then(|| bind((Ipv4Addr::UNSPECIFIED, 0).into())).flatten();
+        let v6 = addresses.iter().any(SocketAddr::is_ipv6)
+            .then(|| bind((Ipv6Addr::UNSPECIFIED, 0).into())).flatten();
+        Remote { endpoints: [v4, v6], addresses, invite }
+    }
+
+    async fn dial(&self, deadline: Instant) -> Result<quinn::Connection, AttemptError> {
+        use AttemptError::{Link, Refused};
+        for (index, address) in self.addresses.iter().copied().enumerate() {
+            let Some(endpoint) = &self.endpoints[usize::from(address.is_ipv6())] else { continue };
+            let now = Instant::now();
+            let time_left = deadline.saturating_duration_since(now);
+            if time_left.is_zero() {
+                break;
+            }
+            // A silent first address must leave time for all remaining answers. Identity
+            // failure is terminal, and an abandoned handshake never owns the next attempt's flag.
+            let remaining = u32::try_from(self.addresses.len() - index).unwrap_or(u32::MAX);
+            let address_deadline = now + time_left / remaining;
+            let failed_identity = Arc::new(AtomicBool::new(false));
+            let config = tls::player_config(self.invite.pin, Arc::clone(&failed_identity)).map_err(Refused)?;
+            let Ok(connecting) = endpoint.connect_with(config, address, &self.invite.server_name) else { continue };
+            match timeout_at(address_deadline, connecting).await {
+                Ok(Ok(conn)) => return Ok(conn),
+                _ if failed_identity.load(Ordering::Acquire) => return Err(Refused(Failure::ServerKeyMismatch)),
+                _ => {}
+            }
+        }
+        Err(Link)
+    }
+
     async fn connect(&self, ticket: Option<[u8; 32]>, deadline: Instant) -> Result<Active, AttemptError> {
         use AttemptError::{Link, Refused};
         self.invite.check_expiry().map_err(Refused)?;
-        self.failed_identity.store(false, Ordering::Release);
-        let deadline = deadline.min(Instant::now() + JOIN_TIMEOUT);
-        let connecting = self.endpoint.connect(self.address, &self.invite.server_name).map_err(|_| Link)?;
-        let conn = match timeout_at(deadline, connecting).await {
-            Ok(Ok(conn)) => conn,
-            _ if self.failed_identity.load(Ordering::Acquire) => return Err(Refused(Failure::ServerKeyMismatch)),
-            _ => return Err(Link),
-        };
+        let now = Instant::now();
+        let deadline = deadline.min(now + JOIN_TIMEOUT);
+        let conn = self.dial(deadline.min(now + Duration::from_secs(4))).await?;
         if !conn.max_datagram_size().is_some_and(|size| size >= MIN_QUIC_DATAGRAM) {
             conn.close(CLOSE_ABORT.into(), b"");
             return Err(Refused(Failure::VersionMismatch));
@@ -270,17 +298,13 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
     let stop = stop_requested();
     tokio::pin!(stop);
     let deadline = Instant::now() + JOIN_TIMEOUT;
-    let address = tokio::select! {
+    let addresses = tokio::select! {
         result = timeout_at(deadline, tokio::net::lookup_host(&invite.gateway)) =>
-            result.map_err(|_| Failure::ServerUnreachable)?.map_err(|_| Failure::ServerUnreachable)?.next()
-                .ok_or(Failure::ServerUnreachable)?,
+            result.map_err(|_| Failure::ServerUnreachable)?.map_err(|_| Failure::ServerUnreachable)?
+                .collect(),
         result = &mut stop => return result.map_err(|_| Failure::HandoffRefused),
     };
-    let bind = if address.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
-    let mut endpoint = quinn::Endpoint::client(bind).map_err(|_| Failure::ServerUnreachable)?;
-    let failed_identity = Arc::new(AtomicBool::new(false));
-    endpoint.set_default_client_config(tls::player_config(invite.pin, Arc::clone(&failed_identity))?);
-    let remote = Remote { endpoint, address, invite: &invite, failed_identity };
+    let remote = Remote::new(&invite, addresses);
     let mut active = tokio::select! {
         attempt = remote.connect(None, deadline) => match attempt {
             Ok(active) => active,
@@ -305,7 +329,9 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
                 conn.close(CLOSE_LEAVE.into(), b"");
                 metrics.emit(PEER_LABEL);
                 state("stopped");
-                remote.endpoint.wait_idle().await;
+                for endpoint in remote.endpoints.iter().flatten() {
+                    endpoint.wait_idle().await;
+                }
                 return result.map_err(|_| Failure::HandoffRefused);
             }
             reason = terminal_reason(&mut terminal) => reason,
@@ -346,5 +372,58 @@ mod tests {
         malformed.gateway = "https://gateway.test:1234".into();
         assert!(matches!(Invite::validate(malformed, 100), Err(Failure::InviteInvalid)));
         assert_eq!(Invite::validate(invite(101), 100).unwrap().pin, [0xb2; 32]);
+    }
+}
+
+#[cfg(test)]
+mod dial_tests {
+    use super::*;
+
+    const NAME: &str = "gateway.test";
+
+    fn expected(pin: [u8; 32]) -> Invite {
+        Invite {
+            gateway: String::new(),
+            server_name: NAME.into(),
+            token: [1; 32],
+            pin,
+            expires_unix: u64::MAX,
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_dial_reaches_second_answer_when_first_address_is_silent() {
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let (server, pin) = tls::test_server(NAME);
+        let addr = server.local_addr().unwrap();
+        let invite = expected(pin);
+        let remote = Remote::new(&invite, vec![silent.local_addr().unwrap(), addr]);
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                remote.dial(Instant::now() + Duration::from_secs(2)),
+                async { server.accept().await.unwrap().await.unwrap() },
+            )
+        }).await.expect("address fallback within one bounded deadline");
+        let Ok(connection) = result.0 else { panic!("second address did not authenticate") };
+        assert_eq!(connection.remote_address(), addr);
+    }
+
+    #[tokio::test]
+    async fn wrong_key_on_first_answer_refuses_without_trying_good_second_address() {
+        let (wrong, _) = tls::test_server(NAME);
+        let (right, pin) = tls::test_server(NAME);
+        let invite = expected(pin);
+        let remote = Remote::new(&invite, vec![wrong.local_addr().unwrap(), right.local_addr().unwrap()]);
+        let accepting = tokio::spawn(async move {
+            if let Some(incoming) = wrong.accept().await {
+                let _ = incoming.await;
+            }
+        });
+        assert!(matches!(
+            remote.dial(Instant::now() + Duration::from_secs(2)).await,
+            Err(AttemptError::Refused(Failure::ServerKeyMismatch))
+        ));
+        assert!(tokio::time::timeout(Duration::from_millis(100), right.accept()).await.is_err());
+        accepting.abort();
     }
 }
