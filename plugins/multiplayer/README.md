@@ -70,27 +70,19 @@ required for LAN; the broker accepts only a numeric private local interface and
 missing/truncated inputs and implicit LAN expansion refuse. Use the appropriate
 local interface and reciprocal peer policy on each instance. Default/unset is
 127.0.0.1 only. `SC_OFFLINE_MULTIPLAYER=off` disables the host broker while the
-plugin can still expose status. Legacy `multiplayer_allow` CIDR ranges are not
-imported into the broker's bind/peer policy. They do participate in current
-shell firewall admission evidence, but they do not enable native activation.
-Existing launcher firewall allowances are not broker policy or a guarantee of
-reachability. Actual interface/firewall behavior still requires owner Windows
-acceptance.
+plugin can still expose status. The launcher's `multiplayer_allow` controls
+firewall exceptions, not the broker's exact bind/peer settings or session
+consent. Both policies must permit the traffic.
 
-**Admission and activation status** (source reading only; not run in game). An earlier README revision referred
-to sc-offline `96686b9` and sco-core `844e136`; its claim that a configured
-`100.64.0.0/10` range forces `officialNetwork=Unknown` is stale. At sc-offline
-`e0ed7dba102b3463b04e02af1ff49a2addabe7ea`, `PrivateRange` explicitly includes
-the shared `100.64.0.0/10` range, the launcher accepts it as a configured range,
-and admission evidence includes that set in its firewall-coverage calculation.
-See [`private_network_ranges.h`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/src/private_network_ranges.h#L1-L19),
-[`launcher.cpp`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/launcher/launcher.cpp#L198-L235)
-and [`admission_evidence.h`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/src/admission_evidence.h#L494-L515).
-This is admission evidence, not proof that multiplayer can start: the same source hard-codes
-[`NativeActivationAvailable()` to `false`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/src/native_activation_policy.h#L1-L8),
-and [`docs/status.md`](https://github.com/scuba-sc/sc-offline/blob/e0ed7dba102b3463b04e02af1ff49a2addabe7ea/docs/status.md#L57-L68)
-states that native startup remains refused and no session has been run for this candidate. The plugin's LAN policy
-above does not activate a host, and neither these source readings nor synthetic tests establish game-host readiness.
+**Development-line admission.** The sc-offline Rust launcher retains supported
+private/VPN ranges such as `100.64.0.0/10`; it skips public or invalid entries
+without preventing offline mode when the firewall sandbox is proven. Neither a
+declared peer nor a reachable peer is required to start offline mode. This
+doesn't make a public address reachable from the game. Use the chosen VPN address,
+or reach a relay over the VPN. The development host's native activation is
+conditional on its Core having the required retained-composition and stop
+contracts; it is not unconditionally refused. An admitted launch, a synthetic
+session and a successful in-game session are separate evidence. Not run in game.
 
 ## Co-presence, not shared simulation
 

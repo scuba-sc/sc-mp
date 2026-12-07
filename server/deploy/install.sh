@@ -501,9 +501,9 @@ fi
 
 say "  passphrase:  the 'passphrase =' line of $config. Only root and the $account account can read it; it is not shown here. Give it to your players."
 say "  port:        UDP $port. Open it in your firewall for your LAN or VPN network only, never to the whole internet. This installer changes no firewall."
-say "  who may join: the relay drops every address except loopback and the private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16)."
-say "    Public addresses (a rented server, players at home) need a VPN whose addresses are private, or 'allowed_addresses' in the config naming the ranges players come from."
-say "    Current sc-offline source accepts 100.64.0.0/10 as a private-range admission input, but native multiplayer startup remains refused; this relay setting does not establish that clients can join in game."
+say "  who may join: the relay defaults to loopback and private IPv4 sources."
+say "    Add source IPv4 ranges of /8 or narrower via 'allowed_addresses' (one address is /32)."
+say "    This changes relay policy only. For an offline game, use the relay's LAN or private VPN address."
 say "  more:        server/deploy/README.md"
 
 if [ -z "$systemd_runs" ]; then

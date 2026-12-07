@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "files": {
+    "CHANGELOG.md": {"source": "AI-assisted project-authored development-line multiplayer documentation", "license": "GPL-3.0-only"},
     ".github/workflows/core-main.yml": {"source": "sc-mp source-build integration", "license": "GPL-3.0-only"},
     ".gitmodules": {"source": "sc-mp source-build integration", "license": "GPL-3.0-only"},
     "docs/adr/0003-core-from-source.md": {"source": "sc-mp source-build decision", "license": "GPL-3.0-only"},

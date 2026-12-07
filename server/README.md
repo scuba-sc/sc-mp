@@ -136,12 +136,12 @@ foreground as the relay (Ctrl+C or SIGTERM stops it, exit 0), after printing the
 - **Passphrase.** The `passphrase =` line of `/etc/sco-relay/sco-relay.conf`. Give it to your players.
 - **Port.** UDP 64091 (the `port` setting). Open it in your firewall for your LAN or VPN network only; the installer
   changes no firewall.
-- **Who can join.** The LAN rule (guardrail 2) applies: the relay drops every address except loopback and the private
-  ranges. A rented server reached over public addresses therefore needs a VPN whose addresses are private, or
-  `allowed_addresses` naming the ranges the players come from. The relay's allow list is separate from sc-offline's
-  plugin and admission policy. Current sc-offline source includes shared `100.64.0.0/10` in its network ranges, but its
-  product still refuses native startup; neither that source policy nor relay tests establish that players can host or
-  join in game. See the admission and activation status in the multiplayer README.
+- **Who can join.** The relay accepts loopback and private source addresses by default.
+  Its `allowed_addresses` adds source IPv4 ranges of `/8` or narrower; a known home
+  public IPv4 can be listed as `/32`. This only changes the relay's filter. To keep
+  the game off the public internet, reach the relay through your LAN or private VPN
+  address. A skipped public peer does not stop an otherwise isolated sc-offline
+  launch. See [client policy and evidence](../plugins/multiplayer/README.md#explicit-lan-host-policy).
 
 No container image is shipped. **Not run on a real VM. Not run in game.** The kit was run from a committed copy in fresh
 `ubuntu:24.04` and `debian:12` containers and in an `ubuntu:24.04` container running systemd: install, start, a join with
