@@ -1,0 +1,35 @@
+{
+  "cross_host": {
+    "initial_hello": "ok   rules first gets ACK and join event",
+    "duplicate_hello": "ok   rules duplicate HELLO ACK keeps same pid",
+    "directed_event_isolation": "ok   rules directed events stay with their recipients; duplicate HELLO does not join again",
+    "scoped_bags": "ok   rules late snapshot includes global and matching entity bags",
+    "exact_poses": "ok   rules both pose callbacks receive the two exact pid/position records",
+    "spawn": "ok   rules live spawn class and position",
+    "late_join": "ok   rules late snapshot spawn matches live spawn",
+    "move": "ok   rules move callback gets the exact entity and vector on both clients",
+    "remove": "ok   rules remove callback gets the exact entity on both clients",
+    "bridge_completed": "BRIDGE SELFTEST PASS",
+    "asop_refusal_restart_release_idle": "{host}: ASOP identity, legacy safety, refusal, atomic retrieval, rotated props, late join, idle/stop PASS",
+    "pose_smoke_refusal_and_cleanup": "{host}: pose smoke refusal, late snapshot, manual/idle/stop cleanup PASS"
+  },
+  "ipc": {
+    "hello_kind": 1,
+    "admitted": "[plugin] rules IPC handshake complete",
+    "no_ack_exit": 1,
+    "no_ack": "no rules IPC handshake confirmation received"
+  },
+  "module_workflow": {
+    "test": "multiplayer-module-workflow",
+    "summary": "[0-9]+: multiplayer module: [1-9][0-9]* passed, 0 failed \\(synthetic public services and loopback IPC; no game\\)",
+    "cases": [
+      "empty WAKE without a local pose",
+      "loss after admission despite malformed traffic",
+      "replacement at the same selected port",
+      "retirement of old owned mappings",
+      "fresh HELLO and confirmation before command admission",
+      "command and reply observed at replacement",
+      "independent co-presence ghost and chat stay healthy"
+    ]
+  }
+}

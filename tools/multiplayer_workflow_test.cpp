@@ -720,6 +720,10 @@ struct RulesSocket {
 void RulesWorkflow(const sco_api* api,sco_result (*load)(const sco_api*,sco_plugin*),void (*unload)()) {
     using rulesWire::Kind;
     using namespace std::chrono;
+    const auto initialFailures=failed;
+    const auto observed=[initialFailures](const char* scenario) {
+        if(failed==initialFailures) std::printf("STAR workflow PASS: %s\n",scenario);
+    };
     const auto drive=[](const auto& observed,milliseconds timeout) {
         const auto deadline=steady_clock::now()+timeout;
         do {
@@ -824,6 +828,7 @@ void RulesWorkflow(const sco_api* api,sco_result (*load)(const sco_api*,sco_plug
     },milliseconds(600)));
     CHECK(rules.spawns==0 && fixture.Read(Kind::PlayerState).empty());
     sendRules("/no-pose");CHECK(received(fixture,"/no-pose"));
+    observed("empty WAKE without a local pose");
     rules.playerPresent=true;rules.zonePresent=false;Tick();CHECK(rules.spawns==0);
     rules.zonePresent=true;Tick();
     CHECK(rules.spawns==1 && rules.lastZone==7 && (rules.lastPos==std::array<double,3>{20,-10,30}));
@@ -895,6 +900,7 @@ void RulesWorkflow(const sco_api* api,sco_result (*load)(const sco_api*,sco_plug
     if(!fixture.Bind(samePort)) { CHECK(false);unload();rules=RulesFixture();return; }
     const std::string selectedRulesEndpoint="127.0.0.1:"+std::to_string(samePort);
     CHECK(fixture.port==samePort && rulesPortDraft==std::to_string(samePort) && disabled("rules-port"));
+    observed("replacement at the same selected port");
     bool injected=false;
     const bool readmitted=drive([&] {
         if(!injected && steady_clock::now()-lastHeartbeat>=milliseconds(700)) {
@@ -910,7 +916,9 @@ void RulesWorkflow(const sco_api* api,sco_result (*load)(const sco_api*,sco_plug
     if(!readmitted) { unload();rules=RulesFixture();return; }
     CHECK(fixture.peer.sin_port!=oldEndpoint.sin_port);
     CHECK(steady_clock::now()-lastHeartbeat>=milliseconds(2950));
+    observed("loss after admission despite malformed traffic");
     CHECK(rules.drops==3 && rules.owned.empty() && rules.spawnAttempts==attempts+1);
+    observed("retirement of old owned mappings");
     CHECK(removeCalls==preReconnectRemovals && spawnCalls==preReconnectSpawns && ghostActive());
     CHECK(disabled("rules-send") && disabled("rules-port") && rulesStatus.find("Reconnecting: "+selectedRulesEndpoint)==0 && rulesResponses.empty());
     CHECK(command("/fixture-command-secret")==SCO_UNAVAILABLE);
@@ -918,9 +926,12 @@ void RulesWorkflow(const sco_api* api,sco_result (*load)(const sco_api*,sco_plug
     CHECK(LogCount("rules IPC handshake complete")==2 && fixture.ReadFrame(Kind::Wake,100)==wake);
     CHECK(!disabled("rules-send") && disabled("rules-port") && rulesStatus.find("Ready: "+selectedRulesEndpoint)==0);
     CHECK(removeCalls==preReconnectRemovals && spawnCalls==preReconnectSpawns && ghostActive());
+    observed("fresh HELLO and confirmation before command admission");
     sendRules("/new-endpoint");CHECK(received(fixture,"/new-endpoint"));
     fixture.Send(rulesWire::Frame(Kind::Chat,"replacement response"));Tick();
     CHECK(rulesResponses==std::vector<std::string>({"replacement response"}) && chatRows.size()==2);
+    observed("command and reply observed at replacement");
+    observed("independent co-presence ghost and chat stay healthy");
     spawn(8);Tick();CHECK(rules.spawns==4 && rules.owned.size()==1);
 
     spawn(11);rules.entitiesPresent=false;members={2};memberTotal=1;
