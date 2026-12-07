@@ -62,8 +62,14 @@ impl Tx {
                     return Ok((self.remainder.is_some() || queue.front().is_some()).then_some(next));
                 }
                 Err(SendDatagramError::TooLarge) => up.discard(Discard::Quinn, 1),
-                Err(SendDatagramError::ConnectionLost(_)) => return Err(Failure::NetworkLost),
-                Err(_) => return Err(Failure::VersionMismatch),
+                Err(SendDatagramError::ConnectionLost(_)) => {
+                    up.discard(Discard::Closed, 1);
+                    return Err(Failure::NetworkLost);
+                }
+                Err(_) => {
+                    up.discard(Discard::Quinn, 1);
+                    return Err(Failure::VersionMismatch);
+                }
             }
         }
         Ok(None)
@@ -296,5 +302,56 @@ mod tests {
         assert_eq!(stats.drop_expired, 32);
         assert_eq!(stats.queue_high_water_datagrams, 32);
         assert_eq!(stats.queue_high_water_bytes, 44_800);
+    }
+
+    #[tokio::test]
+    async fn closing_with_fragment_in_flight_counts_one_discard() {
+        use quinn::rustls::{pki_types::PrivatePkcs8KeyDer, RootCertStore};
+        use quinn::{ClientConfig, Endpoint, ServerConfig};
+        use std::sync::Arc;
+        use tokio::time::timeout;
+
+        let name = "localhost";
+        let rcgen::CertifiedKey { cert, key_pair } =
+            rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(cert.der().clone()).unwrap();
+        let key = PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into();
+        let server_config = ServerConfig::with_single_cert(vec![cert.der().clone()], key).unwrap();
+        let loopback = "127.0.0.1:0".parse().unwrap();
+        let server = Endpoint::server(server_config, loopback).unwrap();
+        let mut client = Endpoint::client(loopback).unwrap();
+        client.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots)).unwrap());
+
+        timeout(Duration::from_secs(3), async {
+            let connecting = client.connect(server.local_addr().unwrap(), name).unwrap();
+            let (conn, peer) = tokio::join!(connecting, async { server.accept().await.unwrap().await });
+            let (conn, peer) = (conn.unwrap(), peer.unwrap());
+            let now = Instant::now();
+            let metrics = Metrics::default();
+            let mut path = Path {
+                outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(&conn).unwrap(),
+                fragments: Reassembly::new(now), metrics: &metrics,
+            };
+            {
+                let up = &mut metrics.stages.lock().unwrap()[0];
+                path.outbound.push(Encoded::new(0, &[0; CORE_MAX]), CORE_MAX, now, up);
+                assert!(path.tx.pump(&conn, &mut path.outbound, now, up).unwrap().is_some());
+            }
+            // Receiving fragment one proves the Quinn send FIFO has drained; fragment two
+            // is still application-owned. Use the same logical clock to isolate closure from expiry.
+            peer.read_datagram().await.unwrap();
+            conn.close(0u8.into(), b"");
+            {
+                let up = &mut metrics.stages.lock().unwrap()[0];
+                assert!(matches!(path.tx.pump(&conn, &mut path.outbound, now, up), Err(Failure::NetworkLost)));
+            }
+            drop(path);
+            let up = metrics.stages.lock().unwrap()[0];
+            assert_eq!(up.tx_fragments, 1);
+            assert_eq!(up.tx_datagrams, 0);
+            assert_eq!(up.drop_transport, 1);
+            assert_eq!(up.drop_closed, 1);
+        }).await.unwrap();
     }
 }
