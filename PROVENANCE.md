@@ -64,8 +64,9 @@ payloads and no game material.
 The paired lab adds original GPL-3.0-only code in
 `qualification/platform3/community-internet/transport/{compare,compare_summary,route_failures}.py`
 and `.github/workflows/route-b-compare.yml`. This code uses the existing Route B
-fixture, pinned product binaries and Linux namespace controls. No additional
-third-party implementation or game material is distributed.
+fixture, pinned product binaries and Linux namespace controls. Results and the
+redacted measurement/failure summaries are recorded in `docs/lab/`. No
+additional third-party implementation or game material is distributed.
 
 ## Outside contributions
 
