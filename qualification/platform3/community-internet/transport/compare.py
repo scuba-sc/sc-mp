@@ -56,7 +56,13 @@ class Status(Child):
     def summary(self):
         self.poll()
         rows = {}
+        status_loss = dict(dropped_lifecycle=0, dropped_counters=0)
         for r in self.records:
+            if r["event"] == "status_loss":
+                for key in status_loss:
+                    if type(r.get(key)) is not int or r[key] < 0:
+                        raise RuntimeError(f"{self.path.stem}: invalid status-loss ledger")
+                    status_loss[key] += r[key]
             if r["event"] != "counters":
                 continue
             if r.get("stage") not in {"udp_to_quic", "quic_to_udp"} or any(
@@ -64,6 +70,7 @@ class Status(Child):
                 raise RuntimeError(f"{self.path.stem}: invalid forwarding counters")
             rows[(r.get("peer"), r["stage"])] = r
         return {"counters": list(rows.values()),
+                "status_loss": status_loss,
                 "failure_status": [r for r in self.records if r["event"] == "failure"],
                 "resume_count": sum(r["event"] == "ready" and r.get("resumed") is True for r in self.records)}
 

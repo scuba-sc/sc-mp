@@ -57,12 +57,19 @@ def extract(run):
     if run.get("candidate"):
         stats = run["candidate"]
         for kind in ("gateway", "helper"):
-            counters = [counter for name, stage in stats.items() if name.startswith(kind) for counter in stage["counters"]]
+            stages = [stage for name, stage in stats.items() if name.startswith(kind)]
+            counters = [counter for stage in stages for counter in stage["counters"]]
             for key in ("drop_full", "drop_expired", "drop_invalid", "drop_transport"):
                 result[f"{kind}_{key}"] = sum(r[key] for r in counters)
+            for key in ("drop_quinn_expired", "drop_rate", "drop_closed", "drop_resume_discard"):
+                if all(key in r for r in counters):
+                    result[f"{kind}_{key}"] = sum(r[key] for r in counters)
             for key in ("queue_high_water_datagrams", "queue_high_water_bytes"):
                 result[f"{kind}_{key}"] = max(r[key] for r in counters)
-            result[f"{kind}_resumes"] = sum(stage["resume_count"] for name, stage in stats.items() if name.startswith(kind))
+            result[f"{kind}_resumes"] = sum(stage["resume_count"] for stage in stages)
+            for key in ("dropped_lifecycle", "dropped_counters"):
+                if all("status_loss" in stage for stage in stages):
+                    result[f"{kind}_status_{key}"] = sum(stage["status_loss"][key] for stage in stages)
     return result
 
 
