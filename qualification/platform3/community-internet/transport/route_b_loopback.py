@@ -566,7 +566,17 @@ def reconnect_and_expire(lab, gateway, gateway_port):
         os.replace(replacement, lab.tokens_path)
         bob_player.terminal("invite_revoked", since=bob_cutoff)
         # A new admission after removal sees an unknown verifier, not the live-tunnel revocation notice.
-        lab.refuse_player("revoked Bob", bob_invite, lab.port(bob, "bound"), "invite_invalid")
+        with lab.player("revoked Bob", bob_invite, lab.port(bob, "bound")) as revoked:
+            try:
+                refusal = revoked.terminal("invite_invalid")
+            except FixtureError:
+                require(gateway.process.poll() is None, "gateway exited after the revoked helper disconnected")
+                raise
+            setups = [row for row in revoked.events if row["event"] == "join_setup"]
+            require(len(setups) == 1 and setups[0]["outcome"] == "authorization_failed"
+                    and setups[0]["dial_rounds"] == 1, "fresh revocation was not final in the first setup round")
+            require([event for event in revoked.events if event["event"] in ("failure", "ready")] == [refusal],
+                    "fresh revocation retried, changed its failure, or authorized a tunnel")
         print("Route B: restored the same Core peer/seat and observed live and fresh revocation", flush=True)
 
         # Restore after the gateway expires this lease, while the helper is still retrying.
