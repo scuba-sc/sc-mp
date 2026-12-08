@@ -94,10 +94,17 @@ class Status(Child):
             self.poll(complete=True)
         rows = {}
         ready, terminal = [], []
+        egress_discards = {}
         status_loss = dict(dropped_lifecycle=0, dropped_counters=0)
         for r in self.records:
             if r["event"] == "ready":
                 ready.append(r)
+            if r["event"] == "egress_discards":
+                peer, count = r.get("peer"), r.get("queue_full_datagrams")
+                if type(peer) is not int or peer < 1 or type(count) is not int or count < 0:
+                    raise ValueError("invalid gateway egress discard count")
+                # A player may have multiple socket lifetimes across migrations.
+                egress_discards[peer] = egress_discards.get(peer, 0) + count
             if r["event"] == "status_loss":
                 for key in status_loss:
                     if type(r.get(key)) is not int or r[key] < 0:
@@ -129,6 +136,7 @@ class Status(Child):
         return {"counters": list(rows.values()),
                 "forwarding_ready": ready,
                 "terminal_counters": terminal,
+                "egress_queue_full_discards_by_peer": egress_discards,
                 "status_loss": status_loss,
                 "failure_status": [r for r in self.records if r["event"] == "failure"],
                 "stopped": any(r["event"] == "state" and r.get("state") == "stopped" for r in self.records),
