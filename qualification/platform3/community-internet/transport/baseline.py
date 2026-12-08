@@ -265,7 +265,13 @@ class Observations:
                     port == WG_PORT and (label == "relay" or label.startswith("p"))):
                 continue
             tx, rx = (int(value, 16) for value in fields[4].split(":"))
-            samples.append({"at_ns": at, "kind": "udp", "hop": f"{label}:{port}", "instance": f"{pid}/{inode}",
+            hop = f"{label}:{port}"
+            if label == "gateway":
+                # The listener and connected peer sockets share the local port.
+                # Keep each queue's samples separate without recording addresses.
+                scope = "listener" if fields[2].endswith(":0000") else f"peer/{inode}"
+                hop = f"{hop}:{scope}"
+            samples.append({"at_ns": at, "kind": "udp", "hop": hop, "instance": f"{pid}/{inode}",
                             "tx_bytes": tx, "rx_bytes": rx, "drops": int(fields[-1])})
         if status:
             for line in status.splitlines():

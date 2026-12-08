@@ -103,6 +103,11 @@ class TerminalCoverageTests(unittest.TestCase):
             row.pop("terminal", None)
         self.assertEqual(parse_status("legacy", rows)["terminal_counters"], [])
 
+    def test_gateway_egress_totals_keep_peer_lifetimes_separate(self):
+        rows = [dict(v=1, event="egress_discards", peer=peer, queue_full_datagrams=count)
+                for peer, count in ((1, 9), (2, 0), (1, 3))]
+        self.assertEqual(parse_status("gateway", rows)["egress_queue_full_discards_by_peer"], {1: 12, 2: 0})
+
     def test_full_gate_retains_red_budget_and_incomplete_cells(self):
         identity = dict(head="candidate-head", core="core-pin", runner="hosted-attempt", inputs_sha256={"link": "digest"})
         route_order = "candidate-first"

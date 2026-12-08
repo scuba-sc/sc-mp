@@ -339,9 +339,10 @@ class Fixture:
             (root / "private-key.pem").chmod(0o600)
         self.monitored = []
 
-    def gateway_config(self, label, relay, audit):
+    def gateway_config(self, label, relay, audit, *, listen=None):
         return json_file(self.root / f"{label}.json", dict(
-            listen=endpoint(0), relay=relay, certificate="certificate.pem", private_key="private-key.pem",
+            listen=listen if listen is not None else endpoint(0),
+            relay=relay, certificate="certificate.pem", private_key="private-key.pem",
             relay_passphrase_file="relay-passphrase", tokens_file="tokens.json", audit_log=audit, audit_key_file="audit-key",
             max_players=2,
         ))
@@ -710,6 +711,15 @@ def run(relay, core, link, probe):
             config = lab.gateway_config("gateway", endpoint(relay_port), "gateway-audit.ndjson")
             with lab.gateway("gateway", config) as gateway:
                 gateway_port = lab.port(gateway)
+                if sys.platform.startswith("linux"):
+                    for label, listen in (("same-address", endpoint(gateway_port)),
+                                          ("wildcard", f"0.0.0.0:{gateway_port}")):
+                        rival = lab.gateway_config(label, endpoint(relay_port), f"{label}-audit.ndjson", listen=listen)
+                        with lab.gateway(label, rival) as duplicate:
+                            duplicate.event("bind_failure", seconds=2, reason="listen_address_in_use")
+                            duplicate.terminal("configuration", seconds=2)
+                            require(not any(item["event"] == "listening" for item in duplicate.events),
+                                    f"{label}: competing gateway joined the listening port")
                 admission_negatives(lab, gateway_port)
                 reconnect_and_expire(lab, gateway, gateway_port)
             require(real_relay.process.poll() is None, "real relay exited early")
