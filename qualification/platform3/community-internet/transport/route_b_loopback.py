@@ -430,11 +430,11 @@ def relay_profile_negative(lab):
     print("Route B: non-stock loopback relay profile refused before bind", flush=True)
 
 
-def initial_probe_after_blackout(lab, gateway, gateway_port, blackout, rounds):
+def initial_probe_after_blackout(lab, gateway, gateway_port, label, blackout, rounds):
     with closing(udp()) as core, Gate(gateway_port) as gate:
         gate.block()
-        invite = lab.invite("initial-blackout", gate.port)
-        with lab.player("initial blackout", invite, core.getsockname()[1]) as player:
+        invite = lab.invite(label, gate.port)
+        with lab.player(label, invite, core.getsockname()[1]) as player:
             require(gate.dropped.wait(2), "initial blackout did not intercept a packet")
             time.sleep(blackout)
             gate.restore()
@@ -700,7 +700,7 @@ def run(relay, core, link, probe):
                 audit = f"{label}-audit.ndjson"
                 setup = lab.gateway_config(label, endpoint(relay_port), audit)
                 with lab.gateway(label, setup) as gateway:
-                    initial_probe_after_blackout(lab, gateway, lab.port(gateway), blackout, rounds)
+                    initial_probe_after_blackout(lab, gateway, lab.port(gateway), label, blackout, rounds)
                 lab.secrets_absent((lab.root / audit).read_text(encoding="utf-8"))
             config = lab.gateway_config("gateway", endpoint(relay_port), "gateway-audit.ndjson")
             with lab.gateway("gateway", config) as gateway:
