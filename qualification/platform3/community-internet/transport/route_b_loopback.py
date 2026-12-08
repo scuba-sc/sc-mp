@@ -254,6 +254,7 @@ class Gate:
         self.delay = delay
         self.paused = threading.Event()
         self.dropped = threading.Event()
+        self.retried = threading.Event()
         self.stop = threading.Event()
         self.error = False
         self.thread = threading.Thread(target=self._forward, daemon=True)
@@ -280,6 +281,9 @@ class Gate:
                 if source == self.target:
                     if client is None:
                         continue
+                    # QUIC v1 Retry is an unencrypted long-header packet (RFC 9000).
+                    if len(data) >= 5 and data[0] & 0xf0 == 0xf0 and data[1:5] == b"\0\0\0\1":
+                        self.retried.set()
                     destination = client
                 elif source[0] == LOOPBACK:
                     client = source
@@ -431,7 +435,8 @@ def relay_profile_negative(lab):
 
 
 def initial_probe_after_blackout(lab, gateway, gateway_port, label, blackout, rounds):
-    with closing(udp()) as core, Gate(gateway_port) as gate:
+    with closing(udp()) as core, Gate(gateway_port, delay=0.10) as gate:
+        # The pinned dial must leave two round trips for gateway Retry and TLS.
         gate.block()
         invite = lab.invite(label, gate.port)
         with lab.player(label, invite, core.getsockname()[1]) as player:
@@ -439,7 +444,10 @@ def initial_probe_after_blackout(lab, gateway, gateway_port, label, blackout, ro
             time.sleep(blackout)
             gate.restore()
             player.event("ready", seconds=2, resumed=False)
-            player.event("join_setup", outcome="ready", dial_rounds=rounds)
+            require(gate.retried.is_set(), "delayed cold Join did not exercise gateway Retry")
+            setup = player.event("join_setup", outcome="ready", dial_rounds=rounds)
+            limit_ms = 4000 if rounds == 1 else 10000
+            require(int(blackout * 1000) <= setup["dial_ms"] < limit_ms, "delayed pinned dial missed its budget")
             gateway.event("ready", resumed=False)
 
 

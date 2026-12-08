@@ -117,10 +117,13 @@ link RTT, to spread membership and roster bursts. Slots never wait for another
 player's link. Resumes and slower paths do not wait for a slot. The gateway
 gives a full relay-to-player queue up to 4 ms to drain before reading the next
 loopback packet. It does not grow that queue or hold up another peer.
-The public gateway socket also requests bounded kernel send headroom for
-healthy peers when one egress queues packets. The OS may clamp this request;
-the gateway's `listening` event reports the effective `send_buffer_bytes`.
-This is socket-wide, not another application queue or a WAN guarantee.
+On Linux, each authorized network path gets a bounded UDP send queue apart
+from the shared listener. A full path loses packets without consuming the
+listener's or another path's send buffer. On other platforms the gateway
+paces pose traffic using each connection's congestion window and RTT, and
+lets reliable frames bypass paced pose; the platform socket is still shared.
+The `listening` event reports the effective listener `send_buffer_bytes`.
+Neither mechanism reserves bandwidth on a shared physical link.
 
 The helper gives an explicit fresh Join one ten-second setup window across
 DNS, pinned TLS and authorization. This matches the stock direct Core Join's
@@ -135,7 +138,9 @@ existing deadlines. The gateway's TLS handshake limit stays four seconds.
 
 Before the first RTT sample, Quinn backs off from a 375 ms probe timeout,
 giving Initial probes near 0.375, 1.125 and 2.625 seconds within a dial round.
-There is no repeat application Join, early token transmission or protocol fallback.
+This leaves time for gateway Retry and the TLS flight after a short cold-path
+outage. There is no repeat application Join, early token transmission or
+protocol fallback.
 
 The application drops data it still owns at the 250 ms deadline and counts
 those discards in `drop_expired`. It hands Quinn a fragment only when Quinn's

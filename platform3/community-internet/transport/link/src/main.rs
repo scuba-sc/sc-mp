@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 mod audit;
+#[cfg(target_os = "linux")]
+mod egress;
 mod gateway;
 mod player;
 mod tls;
