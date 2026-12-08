@@ -1138,7 +1138,7 @@ mod ready_tests {
         let mut pending = Pending::default();
         let server = &bound.endpoint;
         let join = || async {
-            timeout(CONNECT_TIMEOUT, async {
+            timeout(crate::tls::HANDSHAKE_BUDGET, async {
                 tokio::join!(
                     async {
                         let conn = client.connect_with(pin_config.clone(), server.local_addr().unwrap(), NAME)
