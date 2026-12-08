@@ -95,16 +95,21 @@ class Status(Child):
         rows = {}
         ready, terminal = [], []
         egress_discards = {}
+        non_peer_discards = {"shared": 0, "unassigned": 0}
         status_loss = dict(dropped_lifecycle=0, dropped_counters=0)
         for r in self.records:
             if r["event"] == "ready":
                 ready.append(r)
             if r["event"] == "egress_discards":
-                peer, count = r.get("peer"), r.get("queue_full_datagrams")
-                if type(peer) is not int or peer < 1 or type(count) is not int or count < 0:
+                scope, peer, count = r.get("scope"), r.get("peer"), r.get("queue_full_datagrams")
+                if type(count) is not int or count < 0:
                     raise ValueError("invalid gateway egress discard count")
-                # A player may have multiple socket lifetimes across migrations.
-                egress_discards[peer] = egress_discards.get(peer, 0) + count
+                if scope == "peer" and type(peer) is int and peer > 0:
+                    egress_discards[peer] = egress_discards.get(peer, 0) + count
+                elif peer is None and scope in ("shared", "unassigned"):
+                    non_peer_discards[scope] += count
+                else:
+                    raise ValueError("invalid gateway egress discard scope")
             if r["event"] == "status_loss":
                 for key in status_loss:
                     if type(r.get(key)) is not int or r[key] < 0:
@@ -137,6 +142,7 @@ class Status(Child):
                 "forwarding_ready": ready,
                 "terminal_counters": terminal,
                 "egress_queue_full_discards_by_peer": egress_discards,
+                "egress_queue_full_discards_without_single_owner": non_peer_discards,
                 "status_loss": status_loss,
                 "failure_status": [r for r in self.records if r["event"] == "failure"],
                 "stopped": any(r["event"] == "state" and r.get("state") == "stopped" for r in self.records),
