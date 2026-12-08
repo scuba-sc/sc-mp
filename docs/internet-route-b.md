@@ -128,11 +128,13 @@ ten-second wait for a host; Core still starts its own separate Join after the
 tunnel is authorized. A pinned dial round lasts up to four seconds across the
 resolved addresses. On a TLS timeout only, the helper can start another round
 within the same setup window, at most three rounds total, before sending any
-token. Key mismatch and authorization refusal remain terminal. Resumes retain
-their existing deadlines. The gateway's TLS handshake limit stays four seconds.
+token. Expiry takes precedence over a buffered TLS or authorization result:
+the helper will not send a token or start Core Join after the cutoff. Key
+mismatch and authorization refusal remain terminal. Resumes retain their
+existing deadlines. The gateway's TLS handshake limit stays four seconds.
 
-Before the first RTT sample, Quinn backs off from a 525 ms probe timeout,
-giving Initial probes near 0.525, 1.575 and 3.675 seconds within a dial round.
+Before the first RTT sample, Quinn backs off from a 375 ms probe timeout,
+giving Initial probes near 0.375, 1.125 and 2.625 seconds within a dial round.
 There is no repeat application Join, early token transmission or protocol fallback.
 
 The application drops data it still owns at the 250 ms deadline and counts

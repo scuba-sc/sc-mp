@@ -11,7 +11,7 @@ use route_b_wire::{CounterScope, Failure, MIN_QUIC_DATAGRAM, Metrics, Reply, Req
 use route_b_wire::{LabPath, LabPathPhase, LabShutdownStage};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::{net::UdpSocket, time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at}};
+use tokio::{net::UdpSocket, time::{Instant, MissedTickBehavior, interval, sleep_until}};
 
 use crate::{PlayerArgs, failure, local_udp, read_bounded, state, tls};
 
@@ -141,6 +141,28 @@ enum DialError {
     Failed(AttemptError),
 }
 
+// Tokio's timeout polls the operation first. For Join, a ready result must
+// not authorize sending the player token or starting Core at the cutoff.
+async fn before_deadline<T>(deadline: Instant, operation: impl Future<Output = T>) -> Result<T, ()> {
+    use std::{future::poll_fn, task::Poll};
+    tokio::pin!(operation);
+    tokio::select! {
+        biased;
+        _ = sleep_until(deadline) => Err(()),
+        result = poll_fn(|cx| {
+            if Instant::now() >= deadline {
+                Poll::Ready(Err(()))
+            } else {
+                operation.as_mut().poll(cx).map(Ok)
+            }
+        }) => result,
+    }
+}
+
+fn require_before(deadline: Instant) -> Result<(), AttemptError> {
+    (Instant::now() < deadline).then_some(()).ok_or(AttemptError::Link)
+}
+
 impl Remote<'_> {
     fn new(invite: &Invite, addresses: Vec<SocketAddr>) -> Remote<'_> {
         let bind = |address| quinn::Endpoint::client(address).ok();
@@ -167,9 +189,17 @@ impl Remote<'_> {
             let address_deadline = now + time_left / remaining;
             let failed_identity = Arc::new(AtomicBool::new(false));
             let config = tls::player_config(self.invite.pin, Arc::clone(&failed_identity)).map_err(refused)?;
+            if Instant::now() >= address_deadline {
+                timed_out = true;
+                continue;
+            }
             let Ok(connecting) = endpoint.connect_with(config, address, &self.invite.server_name) else { continue };
-            match timeout_at(address_deadline, connecting).await {
-                Ok(Ok(conn)) => return Ok(conn),
+            match before_deadline(address_deadline, connecting).await {
+                Ok(Ok(conn)) if Instant::now() < address_deadline => return Ok(conn),
+                Ok(Ok(conn)) => {
+                    conn.close(CLOSE_ABORT.into(), b"");
+                    timed_out = true;
+                }
                 _ if failed_identity.load(Ordering::Acquire) => return Err(refused(Failure::ServerKeyMismatch)),
                 Err(_) | Ok(Err(quinn::ConnectionError::TimedOut)) => timed_out = true,
                 _ => {}
@@ -209,14 +239,19 @@ impl Remote<'_> {
                 return Err(error);
             }
         };
+        if require_before(deadline).is_err() {
+            conn.close(CLOSE_ABORT.into(), b"");
+            return Err(Link);
+        }
         if !conn.max_datagram_size().is_some_and(|size| size >= MIN_QUIC_DATAGRAM) {
             conn.close(CLOSE_ABORT.into(), b"");
             return Err(Refused(Failure::VersionMismatch));
         }
-        let outcome = timeout_at(deadline, async {
+        let mut outcome = before_deadline(deadline, async {
             self.invite.check_expiry().map_err(Refused)?;
             let (mut send, mut terminal) = conn.open_bi().await.map_err(|_| Link)?;
             let request = Request::player(self.invite.token, ticket);
+            require_before(deadline)?;
             write_control(&mut send, &request).await.map_err(control_error)?;
             send.finish().map_err(|_| Link)?;
             match read_control(&mut terminal).await.map_err(control_error)? {
@@ -224,11 +259,15 @@ impl Remote<'_> {
                     if !(12..=128).contains(&relay_passphrase.len()) || relay_passphrase.contains('\0') {
                         return Err(Refused(Failure::HandoffRefused));
                     }
+                    require_before(deadline)?;
                     Ok((terminal, resume, relay_passphrase))
                 }
                 Reply::Refused { reason } => Err(Refused(reason)),
             }
         }).await;
+        if Instant::now() >= deadline {
+            outcome = Err(());
+        }
         if fresh {
             let setup = if matches!(&outcome, Ok(Ok(_))) { "ready" } else { "authorization_failed" };
             emit(json!({"event": "join_setup", "outcome": setup,
@@ -236,7 +275,9 @@ impl Remote<'_> {
                         "authorization_ms": dial_done.elapsed().as_millis()}));
         }
         match outcome {
-            Ok(Ok((terminal, ticket, relay_passphrase))) => Ok(Active { conn, terminal, ticket, relay_passphrase }),
+            Ok(Ok((terminal, ticket, relay_passphrase))) => {
+                Ok(Active { conn, terminal, ticket, relay_passphrase })
+            }
             result => {
                 conn.close(CLOSE_ABORT.into(), b"");
                 Err(match result { Ok(Err(err)) => err, _ => Link })
@@ -369,7 +410,7 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
     tokio::pin!(stop);
     let deadline = Instant::now() + FRESH_JOIN_TIMEOUT;
     let addresses = tokio::select! {
-        result = timeout_at(deadline, tokio::net::lookup_host(&invite.gateway)) =>
+        result = before_deadline(deadline, tokio::net::lookup_host(&invite.gateway)) =>
             result.map_err(|_| Failure::ServerUnreachable)?.map_err(|_| Failure::ServerUnreachable)?
                 .collect(),
         result = &mut stop => return result.map_err(|_| Failure::HandoffRefused),
@@ -383,6 +424,10 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
         },
         result = &mut stop => return result.map_err(|_| Failure::HandoffRefused),
     };
+    if require_before(deadline).is_err() {
+        active.conn.close(CLOSE_ABORT.into(), b"");
+        return Err(Failure::ServerUnreachable);
+    }
     let metrics = Metrics::default();
     if args.handoff_stdout {
         send_handoff(port, &active.relay_passphrase)?;
@@ -481,6 +526,36 @@ mod tests {
         malformed.gateway = "https://gateway.test:1234".into();
         assert!(matches!(Invite::validate(malformed, 100), Err(Failure::InviteInvalid)));
         assert_eq!(Invite::validate(invite(101), 100).unwrap().pin, [0xb2; 32]);
+    }
+
+    #[tokio::test]
+    async fn setup_expiry_wins_over_an_operation_that_is_already_ready() {
+        use std::{cell::Cell, future::poll_fn, pin::pin, task::Poll};
+
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let completed = Cell::new(false);
+        let late_poll = Cell::new(false);
+        let buffered = poll_fn(|_| {
+            if completed.get() {
+                late_poll.set(true);
+                Poll::Ready("buffered completion")
+            } else {
+                Poll::Pending
+            }
+        });
+        let mut setup = pin!(before_deadline(deadline, buffered));
+        poll_fn(|cx| {
+            assert!(setup.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        }).await;
+        sleep_until(deadline + Duration::from_millis(5)).await;
+        completed.set(true);
+        assert_eq!(setup.await, Err(()));
+        assert!(!late_poll.get(), "late TLS or authorization work must not be polled");
+        assert_eq!(
+            before_deadline(Instant::now() + Duration::from_secs(1), std::future::ready("on time")).await,
+            Ok("on time"),
+        );
     }
 
     #[test]

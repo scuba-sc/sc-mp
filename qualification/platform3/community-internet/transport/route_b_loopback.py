@@ -452,10 +452,13 @@ def admission_negatives(lab, gateway_port):
             ("expired-invite", gateway_port, "invite_expired", {"expires_unix": 1}),
             ("expired-verifier", gateway_port, "invite_expired", {"name": "expired"}),
             ("wrong-pin", gateway_port, "server_key_mismatch", {"spki_sha256": "00" * 32}),
-            ("silent-gateway", unused, "server_unreachable", {}),
         ]:
-            lab.refuse_player(label, lab.invite(label, port, **changes), source, reason,
-                              seconds=12 if label == "silent-gateway" else 8)
+            lab.refuse_player(label, lab.invite(label, port, **changes), source, reason)
+        with lab.player("silent gateway", lab.invite("silent-gateway", unused), source) as player:
+            player.terminal("server_unreachable", seconds=11)
+            setup = player.event("join_setup", outcome="dial_failed", dial_rounds=3)
+            require(9_875 <= setup["dial_ms"] <= 10_125, "silent dial did not honor the ten-second setup window")
+            require(not any(item["event"] == "ready" for item in player.events), "silent gateway authorized tunnel")
         occupied = lab.invite("occupied", gateway_port)
         lab.refuse_player("occupied", occupied, source, "local_port_in_use", unused)
         version = lab.invite("version", gateway_port)
@@ -696,7 +699,7 @@ def run(relay, core, link, probe):
                                      f"max_players = 2\nport = {relay_port}\nannounce_interval_ms = 1000\n")
         with Child("stock relay", [relay, "--loopback", relay_config], relay=True) as real_relay:
             real_relay.event("relay_ready")
-            for label, blackout, rounds in (("initial-probe", 3.10, 1), ("initial-next-round", 4.35, 2)):
+            for label, blackout, rounds in (("initial-probe", 2.50, 1), ("initial-next-round", 4.35, 2)):
                 audit = f"{label}-audit.ndjson"
                 setup = lab.gateway_config(label, endpoint(relay_port), audit)
                 with lab.gateway(label, setup) as gateway:
