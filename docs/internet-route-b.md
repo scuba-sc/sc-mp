@@ -128,8 +128,9 @@ Neither mechanism reserves bandwidth on a shared physical link.
 Pinned TLS dial is bounded by four seconds per initial operation (shared
 across DNS answers), inside the five-second helper Join budget. The gateway
 allows four seconds from receipt of an Initial for the TLS handshake. Before
-the first RTT sample, Quinn backs off from a 525 ms probe timeout, giving
-Initial probe slots near 0.525, 1.575 and 3.675 seconds. There is no second
+the first RTT sample, Quinn backs off from a 375 ms probe timeout, with
+Initial probes near 0.375, 1.125 and 2.625 seconds. This leaves time for
+gateway Retry and the TLS flight after a short cold-path outage. There is no second
 application Join, early token transmission or protocol fallback.
 
 The application drops data it still owns at the 250 ms deadline and counts

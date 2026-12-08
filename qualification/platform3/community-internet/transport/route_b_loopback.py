@@ -254,6 +254,7 @@ class Gate:
         self.delay = delay
         self.paused = threading.Event()
         self.dropped = threading.Event()
+        self.retried = threading.Event()
         self.stop = threading.Event()
         self.error = False
         self.thread = threading.Thread(target=self._forward, daemon=True)
@@ -280,6 +281,9 @@ class Gate:
                 if source == self.target:
                     if client is None:
                         continue
+                    # QUIC v1 Retry is an unencrypted long-header packet (RFC 9000).
+                    if len(data) >= 5 and data[0] & 0xf0 == 0xf0 and data[1:5] == b"\0\0\0\1":
+                        self.retried.set()
                     destination = client
                 elif source[0] == LOOPBACK:
                     client = source
@@ -431,16 +435,19 @@ def relay_profile_negative(lab):
 
 
 def initial_probe_after_blackout(lab, gateway, gateway_port):
-    with closing(udp()) as core, Gate(gateway_port) as gate:
+    with closing(udp()) as core, Gate(gateway_port, delay=0.10) as gate:
         gate.block()
         invite = lab.invite("initial-blackout", gate.port)
         with lab.player("initial blackout", invite, core.getsockname()[1]) as player:
             require(gate.dropped.wait(2), "initial blackout did not intercept a packet")
-            # The old 125 ms estimator sends its last admissible Initial probe
-            # at (0.375 + 0.750 + 1.500) s, before this impairment is lifted.
-            time.sleep(3.10)
+            # At 200 ms RTT the last usable probe must leave room for the
+            # production gateway's Retry and the pinned TLS server flight.
+            time.sleep(2.50)
             gate.restore()
             player.event("ready", seconds=2, resumed=False)
+            require(gate.retried.is_set(), "delayed cold Join did not exercise gateway Retry")
+            setup = player.event("join_setup", outcome="ready")
+            require(2500 <= setup["dial_ms"] < 4000, "delayed pinned dial missed its four-second budget")
             gateway.event("ready", resumed=False)
 
 
