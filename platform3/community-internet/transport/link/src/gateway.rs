@@ -798,9 +798,15 @@ impl Gateway {
             Err(reason) => return Self::refuse(&mut self.audit, ip, control, pending, id, reason).await,
         };
         #[cfg(target_os = "linux")]
-        let egress = match PeerEgress::new(&self.egress, &control.conn) {
-            Ok(egress) => egress,
-            Err(_) => return Self::refuse(&mut self.audit, ip, control, pending, id, Failure::NetworkLost).await,
+        let egress = {
+            let peer = match plan {
+                Plan::Join => self.next_peer,
+                Plan::Resume(index) => self.leases[index].peer,
+            };
+            match PeerEgress::new(&self.egress, &control.conn, peer) {
+                Ok(egress) => egress,
+                Err(_) => return Self::refuse(&mut self.audit, ip, control, pending, id, Failure::NetworkLost).await,
+            }
         };
         let ticket = match new_ticket() {
             Ok(ticket) => ticket,
@@ -995,7 +1001,13 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
     let key = decode_secret(std::str::from_utf8(&key_file).map_err(|_| Failure::Configuration)?.trim())?;
     let tls = crate::tls::gateway_config(&config.certificate, &config.private_key)?;
     let audit = Audit::open(&config.audit_log, key)?;
-    let bound = bind_gateway(tls, config.listen, config.max_players).map_err(|_| Failure::Configuration)?;
+    let bound = bind_gateway(tls, config.listen, config.max_players).map_err(|error| {
+        if error.kind() == io::ErrorKind::AddrInUse {
+            emit(json!({"event": "bind_failure", "reason": "listen_address_in_use",
+                        "message": "The gateway listening address is already in use. Stop the other gateway or choose another port."}));
+        }
+        Failure::Configuration
+    })?;
     let endpoint = bound.endpoint;
     let port = endpoint.local_addr().map_err(|_| Failure::Configuration)?.port();
     let mut gateway = Gateway {

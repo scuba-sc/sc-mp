@@ -9,11 +9,14 @@ use std::{
     net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, Mutex, Weak},
+    sync::atomic::{AtomicU64, Ordering},
     task::{ready, Context, Poll, Waker},
 };
 
 use quinn::{AsyncUdpSocket, Connection, Endpoint, EndpointConfig, ServerConfig, UdpPoller};
 use quinn::udp::{RecvMeta, Transmit, UdpSocketState};
+use route_b_wire::emit;
+use serde_json::json;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{io::Interest, net::UdpSocket};
 
@@ -21,13 +24,20 @@ use tokio::{io::Interest, net::UdpSocket};
 struct KernelSocket {
     socket: UdpSocket,
     state: UdpSocketState,
+    peer: Option<u64>,
+    queue_full_discards: AtomicU64,
 }
 
 impl KernelSocket {
-    fn wrap(socket: Socket) -> io::Result<Self> {
+    fn wrap(socket: Socket, peer: Option<u64>) -> io::Result<Self> {
         let socket: std::net::UdpSocket = socket.into();
         let state = UdpSocketState::new((&socket).into())?;
-        Ok(Self { socket: UdpSocket::from_std(socket)?, state })
+        Ok(Self {
+            socket: UdpSocket::from_std(socket)?,
+            state,
+            peer,
+            queue_full_discards: AtomicU64::new(0),
+        })
     }
 
     fn poll_recv(
@@ -39,6 +49,15 @@ impl KernelSocket {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                 result => return Poll::Ready(result),
             }
+        }
+    }
+}
+
+impl Drop for KernelSocket {
+    fn drop(&mut self) {
+        if let Some(peer) = self.peer {
+            emit(json!({"event": "egress_discards", "peer": peer,
+                        "queue_full_datagrams": *self.queue_full_discards.get_mut()}));
         }
     }
 }
@@ -64,13 +83,19 @@ pub(crate) struct Egress {
     sockets: Mutex<Sockets>,
 }
 
-fn socket(local: SocketAddr, send_buffer: usize) -> io::Result<Socket> {
+fn socket(local: SocketAddr, send_buffer: usize, peer: bool) -> io::Result<Socket> {
     let socket = Socket::new(Domain::for_address(local), Type::DGRAM, Some(Protocol::UDP))?;
-    // Linux requires the same effective UID for all sockets sharing this port.
-    socket.set_reuse_port(true)?;
+    // A gateway binds with sharing disabled, even against already-sharing
+    // sockets. Only after claiming its address does it allow its peer binds.
+    if peer {
+        socket.set_reuse_address(true)?;
+    }
     socket.set_nonblocking(true)?;
     socket.set_send_buffer_size(send_buffer)?;
     socket.bind(&local.into())?;
+    if !peer {
+        socket.set_reuse_address(true)?;
+    }
     Ok(socket)
 }
 
@@ -82,26 +107,31 @@ impl Egress {
         peer_buffer: usize,
     ) -> io::Result<(Endpoint, usize, Arc<Self>)> {
         let runtime = quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-        let listener = socket(listen, listen_buffer)?;
-        let send_buffer = listener.send_buffer_size()?;
-        let listener = KernelSocket::wrap(listener)?;
-        let egress = Arc::new(Self {
-            address: listener.socket.local_addr()?,
-            listener,
-            peer_buffer,
-            sockets: Mutex::default(),
-        });
+        let (bound, send_buffer) = Self::open(listen, listen_buffer, peer_buffer)?;
+        let egress = Arc::new(bound);
         let endpoint = Endpoint::new_with_abstract_socket(
             EndpointConfig::default(), Some(config), egress.clone(), runtime,
         )?;
         Ok((endpoint, send_buffer, egress))
     }
 
+    fn open(listen: SocketAddr, listen_buffer: usize, peer_buffer: usize) -> io::Result<(Self, usize)> {
+        let listener = socket(listen, listen_buffer, false)?;
+        let send_buffer = listener.send_buffer_size()?;
+        let listener = KernelSocket::wrap(listener, None)?;
+        Ok((Self {
+            address: listener.socket.local_addr()?,
+            listener,
+            peer_buffer,
+            sockets: Mutex::default(),
+        }, send_buffer))
+    }
+
     fn route(&self, remote: SocketAddr, local: Option<IpAddr>) -> Route {
         Route { remote, local: local.unwrap_or(self.address.ip()) }
     }
 
-    fn open_peer(&self, route: Route) -> io::Result<Arc<KernelSocket>> {
+    fn open_peer(&self, route: Route, peer: u64) -> io::Result<Arc<KernelSocket>> {
         let mut sockets = self.sockets.lock().unwrap();
         sockets.peers.retain(|(_, socket)| socket.strong_count() != 0);
         if let Some(socket) = sockets.peers.iter().find_map(|(key, socket)| {
@@ -120,9 +150,9 @@ impl Egress {
             },
         };
         local.set_ip(source);
-        let socket = socket(local, self.peer_buffer)?;
+        let socket = socket(local, self.peer_buffer, true)?;
         socket.connect(&route.remote.into())?;
-        let socket = Arc::new(KernelSocket::wrap(socket)?);
+        let socket = Arc::new(KernelSocket::wrap(socket, Some(peer))?);
         sockets.peers.push((route, Arc::downgrade(&socket)));
         let receiver = sockets.receiver.take();
         drop(sockets);
@@ -138,19 +168,20 @@ impl Egress {
 pub(crate) struct PeerEgress {
     owner: Arc<Egress>,
     route: Route,
+    peer: u64,
     _socket: Arc<KernelSocket>,
 }
 
 impl PeerEgress {
-    pub(crate) fn new(owner: &Arc<Egress>, conn: &Connection) -> io::Result<Self> {
+    pub(crate) fn new(owner: &Arc<Egress>, conn: &Connection, peer: u64) -> io::Result<Self> {
         let route = owner.route(conn.remote_address(), conn.local_ip());
-        Ok(Self { owner: Arc::clone(owner), route, _socket: owner.open_peer(route)? })
+        Ok(Self { owner: Arc::clone(owner), route, peer, _socket: owner.open_peer(route, peer)? })
     }
 
     pub(crate) fn refresh(&mut self, conn: &Connection) -> io::Result<()> {
         let route = self.owner.route(conn.remote_address(), conn.local_ip());
         if self.route != route {
-            self._socket = self.owner.open_peer(route)?;
+            self._socket = self.owner.open_peer(route, self.peer)?;
             self.route = route;
         }
         Ok(())
@@ -186,7 +217,16 @@ impl AsyncUdpSocket for Egress {
         // Reporting WouldBlock here would spin Quinn's destination-blind poller.
         let path = peer.as_deref().unwrap_or(&self.listener);
         match path.state.send((&path.socket).into(), transmit) {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if peer.is_some() {
+                    // One failed send may carry a batch of UDP datagrams.
+                    let dropped = transmit.segment_size.map_or(1, |segment| {
+                        transmit.contents.len().div_ceil(segment).max(1)
+                    });
+                    path.queue_full_discards.fetch_add(dropped as u64, Ordering::Relaxed);
+                }
+                Ok(())
+            }
             result => result,
         }
     }
@@ -196,6 +236,7 @@ impl AsyncUdpSocket for Egress {
     ) -> Poll<io::Result<usize>> {
         let mut sockets = self.sockets.lock().unwrap();
         let count = 1 + sockets.peers.len();
+        let mut retry_peer = false;
         for offset in 0..count {
             let candidate = (sockets.next + offset) % count;
             let result = if candidate == 0 {
@@ -205,12 +246,23 @@ impl AsyncUdpSocket for Egress {
             } else {
                 continue;
             };
+            if candidate != 0 && matches!(result, Poll::Ready(Err(_))) {
+                // ICMP for a vanished peer must not escape to Quinn's shared driver.
+                // Revisit its cached Tokio readiness: the error consumed no data and
+                // another receive must either read it or clear and re-arm readiness.
+                retry_peer = true;
+                continue;
+            }
             if result.is_ready() {
                 sockets.next = (candidate + 1) % count;
                 return result;
             }
         }
         sockets.receiver = Some(cx.waker().clone());
+        drop(sockets);
+        if retry_peer {
+            cx.waker().wake_by_ref();
+        }
         Poll::Pending
     }
 
@@ -223,7 +275,7 @@ impl AsyncUdpSocket for Egress {
 mod tests {
     use super::*;
     use route_b_wire::{Failure, Metrics, forward};
-    use std::{os::fd::AsRawFd, time::Duration};
+    use std::{future::poll_fn, net::Ipv4Addr, os::fd::AsRawFd, time::Duration};
     use tokio::time::{sleep, timeout};
 
     fn write_blocked(socket: &UdpSocket) -> bool {
@@ -240,6 +292,60 @@ mod tests {
         let result = unsafe { libc::ioctl(socket.as_raw_fd(), libc::TIOCOUTQ, &raw mut queued) };
         assert_eq!(result, 0, "checking UDP output queue: {}", io::Error::last_os_error());
         queued
+    }
+
+    #[tokio::test]
+    async fn refuses_overlapping_listeners_but_allows_its_peer() {
+        for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
+            let (owner, _) = Egress::open((ip, 0).into(), 8192, 8192).unwrap();
+            let local = owner.address.port();
+            let remote = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let peer = owner.open_peer(owner.route(remote.local_addr().unwrap(), Some(Ipv4Addr::LOCALHOST.into())), 1)
+                .unwrap();
+            for rival in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
+                assert_eq!(Egress::open((rival, local).into(), 8192, 8192).unwrap_err().kind(),
+                           io::ErrorKind::AddrInUse, "owner {ip}, competing listener {rival}");
+            }
+            remote.send_to(b"owner", (Ipv4Addr::LOCALHOST, local)).await.unwrap();
+            let mut bytes = [0; 32];
+            let got = timeout(Duration::from_secs(1), peer.socket.recv(&mut bytes)).await.unwrap().unwrap();
+            assert_eq!(&bytes[..got], b"owner");
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_icmp_refusal_preserves_other_peer_and_listener_readiness() {
+        let (egress, _) = Egress::open("127.0.0.1:0".parse().unwrap(), 8192, 8192).unwrap();
+        let gone = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let healthy = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let gone_address = gone.local_addr().unwrap();
+        let failed_path = egress.open_peer(egress.route(gone_address, None), 1).unwrap();
+        let _healthy_path = egress.open_peer(egress.route(healthy.local_addr().unwrap(), None), 2).unwrap();
+        drop(gone);
+        failed_path.socket.send(b"after the helper exited").await.unwrap();
+        // Wait for the kernel's ICMP refusal to reach Tokio, without consuming SO_ERROR.
+        timeout(Duration::from_secs(1), failed_path.socket.readable()).await.unwrap().unwrap();
+        let mut descriptor = libc::pollfd { fd: failed_path.socket.as_raw_fd(), events: libc::POLLERR, revents: 0 };
+        // One initialized descriptor for this still-live socket.
+        assert_eq!(unsafe { libc::poll(&mut descriptor, 1, 0) }, 1);
+        assert_ne!(descriptor.revents & libc::POLLERR, 0, "expected a pending ICMP refusal");
+        let mut bytes = [0; 256];
+        let mut meta = [RecvMeta::default(); 1];
+        let first = poll_fn(|cx| Poll::Ready(egress.poll_recv(cx, &mut [IoSliceMut::new(&mut bytes)], &mut meta))).await;
+        assert!(first.is_pending(), "a departed peer reached the shared driver: {first:?}");
+
+        // Reuse the failed tuple to prove its readiness is not permanently disarmed.
+        let returned = UdpSocket::bind(gone_address).await.unwrap();
+        let fresh = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for (sender, payload) in [(&healthy, &b"other peer"[..]), (&fresh, &b"listener"[..]), (&returned, &b"returned peer"[..])] {
+            sender.send_to(payload, egress.address).await.unwrap();
+            let count = timeout(Duration::from_secs(1), poll_fn(|cx| {
+                egress.poll_recv(cx, &mut [IoSliceMut::new(&mut bytes)], &mut meta)
+            })).await.unwrap().unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(meta[0].addr, sender.local_addr().unwrap());
+            assert_eq!(&bytes[..meta[0].len], payload);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -259,14 +365,15 @@ mod tests {
             tokio::join!(connect(&slow), async { server.accept().await.unwrap().await })
         }).await.unwrap();
         let (_slow_client, slow_conn) = (slow_client.unwrap(), slow_conn.unwrap());
-        let slow_path = PeerEgress::new(&egress, &slow_conn).unwrap();
+        let slow_path = PeerEgress::new(&egress, &slow_conn, 1).unwrap();
         let slow_socket = &slow_path._socket.socket;
         assert!(socket2::SockRef::from(slow_socket).send_buffer_size().unwrap() <= 16 * 1024);
         let (healthy_client, healthy_conn) = timeout(Duration::from_secs(2), async {
             tokio::join!(connect(&healthy), async { server.accept().await.unwrap().await })
         }).await.unwrap();
         let (healthy_client, healthy_conn) = (healthy_client.unwrap(), healthy_conn.unwrap());
-        let _healthy_path = PeerEgress::new(&egress, &healthy_conn).unwrap();
+        let healthy_path = PeerEgress::new(&egress, &healthy_conn, 2).unwrap();
+        let healthy_discards = healthy_path._socket.queue_full_discards.load(Ordering::Relaxed);
 
         let core = crate::local_udp(0).unwrap();
         let gateway_udp = crate::local_udp(0).unwrap();
@@ -293,7 +400,7 @@ mod tests {
             }
         });
         timeout(Duration::from_secs(1), async {
-            while !write_blocked(slow_socket) {
+            while slow_path._socket.queue_full_discards.load(Ordering::Relaxed) == 0 || !write_blocked(slow_socket) {
                 sleep(Duration::from_millis(1)).await;
             }
         }).await.unwrap_or_else(|_| panic!("slow UDP socket never backpressured; {} queued bytes", queued_bytes(slow_socket)));
@@ -315,6 +422,8 @@ mod tests {
                 sleep(Duration::from_millis(2)).await;
             }
         }).await.expect("the healthy peer must receive all chat while the slow UDP queue is full");
+        assert_eq!(healthy_path._socket.queue_full_discards.load(Ordering::Relaxed), healthy_discards,
+                   "queue-full discards must be charged only to the saturated peer");
         eprintln!("8 healthy chat datagrams crossed in <150 ms while the slow socket was not writable ({queued} queued bytes)");
         flood.abort();
         forwarder.abort();
