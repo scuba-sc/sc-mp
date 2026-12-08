@@ -125,13 +125,22 @@ lets reliable frames bypass paced pose; the platform socket is still shared.
 The `listening` event reports the effective listener `send_buffer_bytes`.
 Neither mechanism reserves bandwidth on a shared physical link.
 
-Pinned TLS dial is bounded by four seconds per initial operation (shared
-across DNS answers), inside the five-second helper Join budget. The gateway
-allows four seconds from receipt of an Initial for the TLS handshake. Before
-the first RTT sample, Quinn backs off from a 375 ms probe timeout, with
-Initial probes near 0.375, 1.125 and 2.625 seconds. This leaves time for
-gateway Retry and the TLS flight after a short cold-path outage. There is no second
-application Join, early token transmission or protocol fallback.
+The helper gives an explicit fresh Join one ten-second setup window across
+DNS, pinned TLS and authorization. This matches the stock direct Core Join's
+ten-second wait for a host; Core still starts its own separate Join after the
+tunnel is authorized. A pinned dial round lasts up to four seconds across the
+resolved addresses. On a TLS timeout only, the helper can start another round
+within the same setup window, at most three rounds total, before sending any
+token. Expiry takes precedence over a buffered TLS or authorization result:
+the helper will not send a token or start Core Join after the cutoff. Key
+mismatch and authorization refusal remain terminal. Resumes retain their
+existing deadlines. The gateway's TLS handshake limit stays four seconds.
+
+Before the first RTT sample, Quinn backs off from a 375 ms probe timeout,
+giving Initial probes near 0.375, 1.125 and 2.625 seconds within a dial round.
+This leaves time for gateway Retry and the TLS flight after a short cold-path
+outage. There is no repeat application Join, early token transmission or
+protocol fallback.
 
 The application drops data it still owns at the 250 ms deadline and counts
 those discards in `drop_expired`. It hands Quinn a fragment only when Quinn's
@@ -169,8 +178,8 @@ restricted; never put a token on the command line.
 Versioned redacted NDJSON on stderr uses integer `v: 1`. Events include
 `listening` (`port`), `ready` (`resumed`, tunnel authorized, not player-ready),
 `state` (`state`), `failure` (`reason` and `message`), and `counters`. A fresh
-Join reports a `join_setup` outcome and separates the pinned dial time from
-authorization time, when available. These durations do not include Core Join. Counter
+Join reports a `join_setup` outcome, dial-round count and separate pinned dial
+and authorization times, when available. These durations do not include Core Join. Counter
 records identify a process-local `peer` and `stage` (`udp_to_quic` or
 `quic_to_udp`) and include cumulative `rx_datagrams`, `tx_datagrams`,
 `drop_full`, `drop_expired`, `drop_invalid`, `drop_transport`,

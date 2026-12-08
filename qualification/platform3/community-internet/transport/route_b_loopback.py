@@ -380,9 +380,9 @@ class Fixture:
         require(port == listening_port, f"{player.label}: private handoff named the wrong local port")
         peer.send(f"join {port} {passphrase}")
 
-    def refuse_player(self, label, invite, peer_port, reason, port=0):
+    def refuse_player(self, label, invite, peer_port, reason, port=0, *, seconds=8):
         with self.player(label, invite, peer_port, port) as player:
-            player.terminal(reason)
+            player.terminal(reason, seconds=seconds)
             require(not any(item["event"] == "ready" for item in player.events), f"{label}: refusal also authorized tunnel")
 
     def port(self, process, event="listening"):
@@ -435,20 +435,20 @@ def relay_profile_negative(lab):
     print("Route B: non-stock loopback relay profile refused before bind", flush=True)
 
 
-def initial_probe_after_blackout(lab, gateway, gateway_port):
+def initial_probe_after_blackout(lab, gateway, gateway_port, label, blackout, rounds):
     with closing(udp()) as core, Gate(gateway_port, delay=0.10) as gate:
+        # The pinned dial must leave two round trips for gateway Retry and TLS.
         gate.block()
-        invite = lab.invite("initial-blackout", gate.port)
-        with lab.player("initial blackout", invite, core.getsockname()[1]) as player:
+        invite = lab.invite(label, gate.port)
+        with lab.player(label, invite, core.getsockname()[1]) as player:
             require(gate.dropped.wait(2), "initial blackout did not intercept a packet")
-            # At 200 ms RTT the last usable probe must leave room for the
-            # production gateway's Retry and the pinned TLS server flight.
-            time.sleep(2.50)
+            time.sleep(blackout)
             gate.restore()
             player.event("ready", seconds=2, resumed=False)
             require(gate.retried.is_set(), "delayed cold Join did not exercise gateway Retry")
-            setup = player.event("join_setup", outcome="ready")
-            require(2500 <= setup["dial_ms"] < 4000, "delayed pinned dial missed its four-second budget")
+            setup = player.event("join_setup", outcome="ready", dial_rounds=rounds)
+            limit_ms = 4000 if rounds == 1 else 10000
+            require(int(blackout * 1000) <= setup["dial_ms"] < limit_ms, "delayed pinned dial missed its budget")
             gateway.event("ready", resumed=False)
 
 
@@ -461,9 +461,13 @@ def admission_negatives(lab, gateway_port):
             ("expired-invite", gateway_port, "invite_expired", {"expires_unix": 1}),
             ("expired-verifier", gateway_port, "invite_expired", {"name": "expired"}),
             ("wrong-pin", gateway_port, "server_key_mismatch", {"spki_sha256": "00" * 32}),
-            ("silent-gateway", unused, "server_unreachable", {}),
         ]:
             lab.refuse_player(label, lab.invite(label, port, **changes), source, reason)
+        with lab.player("silent gateway", lab.invite("silent-gateway", unused), source) as player:
+            player.terminal("server_unreachable", seconds=11)
+            setup = player.event("join_setup", outcome="dial_failed", dial_rounds=3)
+            require(9_875 <= setup["dial_ms"] <= 10_125, "silent dial did not honor the ten-second setup window")
+            require(not any(item["event"] == "ready" for item in player.events), "silent gateway authorized tunnel")
         occupied = lab.invite("occupied", gateway_port)
         lab.refuse_player("occupied", occupied, source, "local_port_in_use", unused)
         version = lab.invite("version", gateway_port)
@@ -562,7 +566,17 @@ def reconnect_and_expire(lab, gateway, gateway_port):
         os.replace(replacement, lab.tokens_path)
         bob_player.terminal("invite_revoked", since=bob_cutoff)
         # A new admission after removal sees an unknown verifier, not the live-tunnel revocation notice.
-        lab.refuse_player("revoked Bob", bob_invite, lab.port(bob, "bound"), "invite_invalid")
+        with lab.player("revoked Bob", bob_invite, lab.port(bob, "bound")) as revoked:
+            try:
+                refusal = revoked.terminal("invite_invalid")
+            except FixtureError:
+                require(gateway.process.poll() is None, "gateway exited after the revoked helper disconnected")
+                raise
+            setups = [row for row in revoked.events if row["event"] == "join_setup"]
+            require(len(setups) == 1 and setups[0]["outcome"] == "authorization_failed"
+                    and setups[0]["dial_rounds"] == 1, "fresh revocation was not final in the first setup round")
+            require([event for event in revoked.events if event["event"] in ("failure", "ready")] == [refusal],
+                    "fresh revocation retried, changed its failure, or authorized a tunnel")
         print("Route B: restored the same Core peer/seat and observed live and fresh revocation", flush=True)
 
         # Restore after the gateway expires this lease, while the helper is still retrying.
@@ -704,10 +718,12 @@ def run(relay, core, link, probe):
                                      f"max_players = 2\nport = {relay_port}\nannounce_interval_ms = 1000\n")
         with Child("stock relay", [relay, "--loopback", relay_config], relay=True) as real_relay:
             real_relay.event("relay_ready")
-            setup = lab.gateway_config("initial", endpoint(relay_port), "initial-audit.ndjson")
-            with lab.gateway("initial gateway", setup) as gateway:
-                initial_probe_after_blackout(lab, gateway, lab.port(gateway))
-            lab.secrets_absent((lab.root / "initial-audit.ndjson").read_text(encoding="utf-8"))
+            for label, blackout, rounds in (("initial-probe", 2.50, 1), ("initial-next-round", 4.35, 2)):
+                audit = f"{label}-audit.ndjson"
+                setup = lab.gateway_config(label, endpoint(relay_port), audit)
+                with lab.gateway(label, setup) as gateway:
+                    initial_probe_after_blackout(lab, gateway, lab.port(gateway), label, blackout, rounds)
+                lab.secrets_absent((lab.root / audit).read_text(encoding="utf-8"))
             config = lab.gateway_config("gateway", endpoint(relay_port), "gateway-audit.ndjson")
             with lab.gateway("gateway", config) as gateway:
                 gateway_port = lab.port(gateway)
