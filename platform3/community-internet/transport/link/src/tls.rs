@@ -216,13 +216,18 @@ impl ServerCertVerifier for PinnedIdentity {
 }
 
 #[cfg(test)]
-pub(crate) fn test_server(name: &str) -> (quinn::Endpoint, [u8; 32]) {
+pub(crate) fn test_server_config(name: &str) -> (quinn::ServerConfig, [u8; 32]) {
     use rustls::pki_types::PrivatePkcs8KeyDer;
     let rcgen::CertifiedKey { cert, key_pair } =
         rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
     let pin = Sha256::digest(key_pair.public_key_der()).into();
     let key = PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into();
-    let config = server_config(vec![cert.der().clone()], key).unwrap();
+    (server_config(vec![cert.der().clone()], key).unwrap(), pin)
+}
+
+#[cfg(test)]
+pub(crate) fn test_server(name: &str) -> (quinn::Endpoint, [u8; 32]) {
+    let (config, pin) = test_server_config(name);
     (quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap(), pin)
 }
 

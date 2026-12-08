@@ -42,6 +42,16 @@ pub(crate) fn latency_sensitive(data: &[u8]) -> bool {
 pub(crate) const ENVELOPE_SIZE: usize = 12;
 pub(crate) const FRAGMENT_BYTES: usize = 1024;
 pub(crate) const FRESHNESS: Duration = Duration::from_millis(250);
+pub(crate) const MAX_QUEUED: usize = 32;
+pub(crate) const PLAYER_BURST: u64 = 128;
+pub(crate) const GATEWAY_BURST: u64 = 512;
+const RATE_PER_SECOND: u64 = 256;
+// Cover the admitted burst and refill while a fragment is fresh, another freshness
+// interval of in-flight skew, and sequence gaps from the queue and Quinn handoff.
+const REPLAY_WINDOW: u64 =
+    GATEWAY_BURST + 2 * RATE_PER_SECOND * FRESHNESS.as_millis() as u64 / 1000 + MAX_QUEUED as u64 + 1;
+// A window that starts mid-word can touch one extra word.
+const REPLAY_WORDS: usize = REPLAY_WINDOW.div_ceil(64) as usize + 1;
 const INCOMPLETE_MAX: usize = 16;
 
 pub(crate) struct Encoded {
@@ -99,24 +109,32 @@ struct Incomplete {
     expires: Instant,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ReplayWord {
+    index: u64,
+    retired: u64,
+}
+
 #[derive(Default)]
 struct Replay {
     highest: u64,
-    retired: u128,
+    words: [ReplayWord; REPLAY_WORDS],
 }
 
 impl Replay {
+    fn slot(seq: u64) -> (usize, u64, u64) {
+        let index = seq / 64;
+        ((index % REPLAY_WORDS as u64) as usize, index, 1 << (seq % 64))
+    }
+
     fn admit(&mut self, seq: u64) -> Result<(), Discard> {
-        if seq > self.highest {
-            let advance = seq - self.highest;
-            self.retired = if advance < 128 { self.retired << advance } else { 0 };
-            self.highest = seq;
-            return Ok(());
+        self.highest = self.highest.max(seq);
+        if self.highest - seq >= REPLAY_WINDOW {
+            return Err(Discard::FragmentStale);
         }
-        let age = self.highest - seq;
-        if age >= 128 {
-            Err(Discard::FragmentStale)
-        } else if self.retired & (1u128 << age) != 0 {
+        let (slot, index, mask) = Self::slot(seq);
+        let word = self.words[slot];
+        if word.index == index && word.retired & mask != 0 {
             Err(Discard::FragmentDuplicate)
         } else {
             Ok(())
@@ -124,9 +142,13 @@ impl Replay {
     }
 
     fn retire(&mut self, seq: u64) {
-        let age = self.highest - seq;
-        if age < 128 {
-            self.retired |= 1u128 << age;
+        if self.highest - seq < REPLAY_WINDOW {
+            let (slot, index, mask) = Self::slot(seq);
+            let word = &mut self.words[slot];
+            if word.index != index {
+                *word = ReplayWord { index, retired: 0 };
+            }
+            word.retired |= mask;
         }
     }
 }
@@ -149,7 +171,8 @@ impl Rate {
     pub(crate) fn accept(&mut self, now: Instant) -> bool {
         let ns = now.duration_since(self.last).as_nanos();
         self.last = now;
-        self.credit = (u128::from(self.credit) + 256 * ns).min(u128::from(self.capacity)) as u64;
+        self.credit = (u128::from(self.credit) + u128::from(RATE_PER_SECOND) * ns)
+            .min(u128::from(self.capacity)) as u64;
         if self.credit < Self::TOKEN {
             return false;
         }
@@ -317,6 +340,32 @@ mod tests {
     }
 
     #[test]
+    fn late_half_survives_a_gateway_burst_refill_and_queue_gaps_once() {
+        let now = Instant::now();
+        let mut stats = Counters::default();
+        let mut r = Reassembly::new(now, GATEWAY_BURST);
+        let large = core(CORE_MAX, 6);
+        let small = core(100, 6);
+        let pending = Encoded::new(1, &large);
+        assert!(r.ingest(pending.first.clone(), now, &mut stats).is_none());
+        let overtakers = (2 + MAX_QUEUED as u64)..;
+        for seq in overtakers.clone().take(GATEWAY_BURST as usize - 1) {
+            assert!(r.ingest(Encoded::new(seq, &small).first, now, &mut stats).is_some());
+        }
+        let late = now + FRESHNESS - Duration::from_millis(1);
+        let refill = (RATE_PER_SECOND * 249 / 1000) as usize;
+        for seq in overtakers.skip(GATEWAY_BURST as usize - 1).take(refill) {
+            assert!(r.ingest(Encoded::new(seq, &small).first, late, &mut stats).is_some());
+        }
+        let second = pending.second.unwrap();
+        assert_eq!(r.ingest(second.clone(), late, &mut stats).unwrap().as_ref(), large.as_slice());
+        assert!(r.ingest(pending.first, late, &mut stats).is_none());
+        assert!(r.ingest(second, late, &mut stats).is_none());
+        assert_eq!(stats.rx_datagrams, GATEWAY_BURST + refill as u64);
+        assert_eq!(stats.drop_fragment_duplicate, 2);
+    }
+
+    #[test]
     fn conflicting_or_noncanonical_fragments_never_join() {
         let now = Instant::now();
         let mut stats = Counters::default();
@@ -353,7 +402,7 @@ mod tests {
         assert_eq!(stats.drop_fragment_duplicate, 2);
 
         let data = core(100, 1);
-        assert!(r.ingest(Encoded::new(150, &data).first, now + FRESHNESS, &mut stats).is_some());
+        assert!(r.ingest(Encoded::new(17 + REPLAY_WINDOW, &data).first, now + FRESHNESS, &mut stats).is_some());
         assert!(r.ingest(Encoded::new(17, &data).first, now + FRESHNESS, &mut stats).is_none());
         assert_eq!(stats.drop_fragment_stale, 1);
     }
@@ -375,14 +424,14 @@ mod tests {
     #[test]
     fn authenticated_player_and_relay_bursts_keep_the_same_refill() {
         let now = Instant::now();
-        let mut relay = Rate::new(now, 512);
-        let mut player = Rate::new(now, 128);
-        for _ in 0..128 {
+        let mut relay = Rate::new(now, GATEWAY_BURST);
+        let mut player = Rate::new(now, PLAYER_BURST);
+        for _ in 0..PLAYER_BURST {
             assert!(relay.accept(now));
             assert!(player.accept(now));
         }
         assert!(!player.accept(now));
-        for _ in 128..512 {
+        for _ in PLAYER_BURST..GATEWAY_BURST {
             assert!(relay.accept(now));
         }
         assert!(!relay.accept(now));

@@ -21,18 +21,22 @@ env:
   EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
   LAB_DRIVER: qualification/platform3/community-internet/transport/compare.py
   LAB_SUMMARY: qualification/platform3/community-internet/transport/compare_summary.py
-  LAB_INPUTS: ${{ format('route-b-comparison-inputs-{0}', github.run_attempt) }}
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      artifact: ${{ steps.inputs.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.EXPECTED_HEAD }}
           submodules: true
           persist-credentials: false
+      - name: Name the build input artifact
+        id: inputs
+        run: echo "artifact=route-b-comparison-inputs-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Build one stock relay, workload stand-in and the locked link binaries
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -50,7 +54,7 @@ jobs:
           (cd lab-inputs && sha256sum sco-relay route-b-lab-player route_b_core_peer sco-route-b route_b_probe sc-mp sco-core > checksums)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ env.LAB_INPUTS }}
+          name: ${{ steps.inputs.outputs.artifact }}
           path: lab-inputs/
           if-no-files-found: error
 
@@ -73,7 +77,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ env.LAB_INPUTS }}
+          name: ${{ needs.build.outputs.artifact }}
           path: lab-inputs
       - name: Run the same-runner production pair and any matched controls
         run: |
@@ -117,7 +121,7 @@ jobs:
         if: needs.build.result == 'success'
         continue-on-error: true # Missing build evidence makes the screen not assessed.
         with:
-          name: ${{ env.LAB_INPUTS }}
+          name: ${{ needs.build.outputs.artifact }}
           path: lab-inputs
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true # A missing or partial batch must still produce a gate receipt.
@@ -173,7 +177,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ env.LAB_INPUTS }}
+          name: ${{ needs.build.outputs.artifact }}
           path: lab-inputs
       - name: Set up WireGuard namespace tools
         if: inputs.full
@@ -222,7 +226,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ env.LAB_INPUTS }}
+          name: ${{ needs.build.outputs.artifact }}
           path: lab-inputs
       - name: Capture redacted refusal and recovery outcomes on isolated loopback
         run: |
@@ -261,7 +265,7 @@ jobs:
         if: needs.build.result == 'success'
         continue-on-error: true # Still enumerate every expected cell when inputs are unavailable.
         with:
-          name: ${{ env.LAB_INPUTS }}
+          name: ${{ needs.build.outputs.artifact }}
           path: lab-inputs
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true # A missing or partial batch must still produce a gate receipt.

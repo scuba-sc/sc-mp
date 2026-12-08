@@ -84,6 +84,11 @@ per-pair receipt hashes are included. The tuned transport and paired
 fixture changes are original GPL-3.0-only code using the same public
 interfaces, with no added dependency or game material.
 
+The Route B Linux UDP egress implementation (`link/src/egress.rs` within the
+transport workspace) and its two-peer regression are original GPL-3.0-only
+code using the existing Quinn UDP and socket dependencies and Linux network
+namespaces. No third-party implementation or game material is distributed.
+
 The Route B receipt regressions in
 `qualification/platform3/community-internet/transport/test_baseline.py` and
 `test_compare_summary.py` in the same directory are original GPL-3.0-only

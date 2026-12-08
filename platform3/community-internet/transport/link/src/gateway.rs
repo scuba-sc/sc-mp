@@ -10,7 +10,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use quinn::{Connection, ConnectionError, Endpoint, EndpointConfig, Incoming, SendStream, ServerConfig};
+use quinn::{Connection, ConnectionError, Endpoint, Incoming, SendStream, ServerConfig};
+#[cfg(not(target_os = "linux"))]
+use quinn::EndpointConfig;
 use route_b_wire::{
     emit, forward, read_control, write_control, Failure, Metrics, Reply, Request, MIN_QUIC_DATAGRAM,
 };
@@ -19,6 +21,7 @@ use route_b_wire::{LabPath, LabPathPhase};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+#[cfg(not(target_os = "linux"))]
 use socket2::SockRef;
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -29,6 +32,8 @@ use tokio::{
 };
 
 use crate::audit::{Audit, Event};
+#[cfg(target_os = "linux")]
+use crate::egress::{Egress, PeerEgress};
 
 const MAX_HANDSHAKES: usize = 32;
 const MAX_PER_IP: usize = 4;
@@ -39,8 +44,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(750);
 const RELAY_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
 const FRESH_JOIN_SPACING: Duration = Duration::from_millis(60);
-// Kernel packet accounting includes each packet's metadata and allocation, not just its payload.
-// Reserve shared socket headroom even though each connection owns only one Quinn fragment.
+// Shared handshake buffer; Linux gives each authenticated path its own smaller buffer.
 const GATEWAY_SEND_BUFFER: usize = 1024 * 1024;
 const METRICS_PERIOD: Duration = Duration::from_secs(1);
 const REFUSAL_PERIOD: Duration = Duration::from_secs(1);
@@ -323,6 +327,8 @@ struct Active {
     task: JoinHandle<Exit>,
     sample_at: Instant,
     frames: [u64; 6],
+    #[cfg(target_os = "linux")]
+    egress: PeerEgress,
 }
 
 impl Active {
@@ -334,6 +340,7 @@ impl Active {
         metrics: Arc<Metrics>,
         resumed: bool,
         ready: Ready,
+        #[cfg(target_os = "linux")] egress: PeerEgress,
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
         let frames = authenticated_frames(&conn);
@@ -345,10 +352,16 @@ impl Active {
             task,
             sample_at,
             frames,
+            #[cfg(target_os = "linux")]
+            egress,
         }
     }
 
     fn sample(&mut self, reservation: &mut Reservation, now: Instant) {
+        #[cfg(target_os = "linux")]
+        if self.conn.close_reason().is_none() && self.egress.refresh(&self.conn).is_err() {
+            self.request_stop(Stop::Refuse(Failure::NetworkLost));
+        }
         let current = authenticated_frames(&self.conn);
         if current != self.frames {
             // The activity was somewhere in this interval. Using its start
@@ -431,14 +444,20 @@ async fn tunnel(
     let early = tokio::select! {
         biased;
         order = &mut stopped => Some(ExitKind::ordered(order, &conn)),
-        result = timeout(REQUEST_TIMEOUT, async {
-            if ready.at > Instant::now() {
-                sleep_until(ready.at).await;
+        // No Ready bytes have been offered, so a fresh lease cannot have a usable ticket.
+        _ = conn.closed() => Some(if resumed { ExitKind::transport(&conn) } else { ExitKind::Closed }),
+        _ = sleep_until(ready.at) => None,
+    };
+    let early = match early {
+        Some(kind) => Some(kind),
+        None => tokio::select! {
+            biased;
+            order = &mut stopped => Some(ExitKind::ordered(order, &conn)),
+            result = timeout(REQUEST_TIMEOUT, write_control(&mut send, &ready.reply)) => {
+                // Once a write was attempted it may have reached the helper.
+                if matches!(result, Ok(Ok(()))) { None } else { Some(ExitKind::transport(&conn)) }
             }
-            write_control(&mut send, &ready.reply).await
-        }) => {
-            if matches!(result, Ok(Ok(()))) { None } else { Some(ExitKind::transport(&conn)) }
-        }
+        },
     };
     drop(ready);
     let (kind, forwarding_stopped_at) = if let Some(kind) = early {
@@ -627,6 +646,8 @@ impl Pending {
 
 struct Gateway {
     config: Config,
+    #[cfg(target_os = "linux")]
+    egress: Arc<Egress>,
     relay_passphrase: String,
     tokens: Tokens,
     audit: Audit,
@@ -775,6 +796,11 @@ impl Gateway {
             Ok(plan) => plan,
             Err(reason) => return Self::refuse(&mut self.audit, ip, control, pending, id, reason).await,
         };
+        #[cfg(target_os = "linux")]
+        let egress = match PeerEgress::new(&self.egress, &control.conn) {
+            Ok(egress) => egress,
+            Err(_) => return Self::refuse(&mut self.audit, ip, control, pending, id, Failure::NetworkLost).await,
+        };
         let ticket = match new_ticket() {
             Ok(ticket) => ticket,
             Err(reason) => return Self::refuse(&mut self.audit, ip, control, pending, id, reason).await,
@@ -863,6 +889,8 @@ impl Gateway {
                     relay_passphrase: self.relay_passphrase.clone(),
                 },
             },
+            #[cfg(target_os = "linux")]
+            egress,
         ));
         pending.finish(ip);
         Ok(())
@@ -931,7 +959,23 @@ async fn shutdown_signal() -> Result<(), Failure> {
     }
 }
 
-fn bind_gateway(tls: ServerConfig, listen: SocketAddr) -> io::Result<(Endpoint, usize)> {
+struct BoundGateway {
+    endpoint: Endpoint,
+    send_buffer: usize,
+    #[cfg(target_os = "linux")]
+    egress: Arc<Egress>,
+}
+
+#[cfg(target_os = "linux")]
+fn bind_gateway(tls: ServerConfig, listen: SocketAddr, max_players: usize) -> io::Result<BoundGateway> {
+    let (endpoint, send_buffer, egress) = Egress::bind(
+        tls, listen, GATEWAY_SEND_BUFFER, GATEWAY_SEND_BUFFER / max_players.max(2),
+    )?;
+    Ok(BoundGateway { endpoint, send_buffer, egress })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bind_gateway(tls: ServerConfig, listen: SocketAddr, _: usize) -> io::Result<BoundGateway> {
     let udp = std::net::UdpSocket::bind(listen)?;
     let socket = SockRef::from(&udp);
     socket.set_send_buffer_size(GATEWAY_SEND_BUFFER)?;
@@ -939,7 +983,7 @@ fn bind_gateway(tls: ServerConfig, listen: SocketAddr) -> io::Result<(Endpoint, 
     let send_buffer = socket.send_buffer_size()?;
     let runtime = quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
     let endpoint = Endpoint::new(EndpointConfig::default(), Some(tls), udp, runtime)?;
-    Ok((endpoint, send_buffer))
+    Ok(BoundGateway { endpoint, send_buffer })
 }
 
 pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
@@ -950,7 +994,8 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
     let key = decode_secret(std::str::from_utf8(&key_file).map_err(|_| Failure::Configuration)?.trim())?;
     let tls = crate::tls::gateway_config(&config.certificate, &config.private_key)?;
     let audit = Audit::open(&config.audit_log, key)?;
-    let (endpoint, send_buffer_bytes) = bind_gateway(tls, config.listen).map_err(|_| Failure::Configuration)?;
+    let bound = bind_gateway(tls, config.listen, config.max_players).map_err(|_| Failure::Configuration)?;
+    let endpoint = bound.endpoint;
     let port = endpoint.local_addr().map_err(|_| Failure::Configuration)?.port();
     let mut gateway = Gateway {
         leases: Vec::with_capacity(config.max_players),
@@ -960,9 +1005,11 @@ pub(crate) async fn run(path: PathBuf) -> Result<(), Failure> {
         audit,
         next_peer: 1,
         next_fresh_join: Instant::now(),
+        #[cfg(target_os = "linux")]
+        egress: bound.egress,
     };
     let mut pending = Pending::default();
-    emit(json!({"event": "listening", "port": port, "send_buffer_bytes": send_buffer_bytes}));
+    emit(json!({"event": "listening", "port": port, "send_buffer_bytes": bound.send_buffer}));
     let result = gateway.service(&endpoint, &mut pending).await;
     pending.tasks.abort_all();
     let stopped = gateway.stop(result.as_ref().err().copied()).await;
@@ -1045,5 +1092,83 @@ mod tests {
         assert_eq!(reports.authenticated, 10_002);
         assert_eq!(reports.resume_lost, 1);
         assert!(reports.note(true, Failure::ServerFull, now + REFUSAL_PERIOD));
+    }
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fresh_retry_reuses_capacity_when_prior_link_closed_before_ready() {
+        const NAME: &str = "route-b.test";
+        let (tls, pin) = crate::tls::test_server_config(NAME);
+        let bound = bind_gateway(tls, "127.0.0.1:0".parse().unwrap(), 1).unwrap();
+        let client = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let pin_config = crate::tls::player_config(pin, Arc::default()).unwrap();
+        let relay = crate::local_udp(0).unwrap();
+        let dir = std::env::temp_dir().join(format!("route-b-ready-{}", hex::encode(new_ticket().unwrap())));
+        fs::create_dir(&dir).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let dir = Scratch(dir);
+        let token = [42; 32];
+        let mut gateway = Gateway {
+            config: Config {
+                listen: bound.endpoint.local_addr().unwrap(),
+                relay: match relay.local_addr().unwrap() { SocketAddr::V4(addr) => addr, _ => unreachable!() },
+                certificate: PathBuf::new(), private_key: PathBuf::new(), relay_passphrase_file: PathBuf::new(),
+                tokens_file: PathBuf::new(), audit_log: PathBuf::new(), audit_key_file: PathBuf::new(),
+                max_players: 1,
+            },
+            #[cfg(target_os = "linux")]
+            egress: bound.egress,
+            relay_passphrase: "synthetic fixture passphrase".into(),
+            tokens: Tokens {
+                revision: [0; 32],
+                entries: vec![Verifier { id: "fixture".into(), digest: Sha256::digest(token).into(), expires_unix: u64::MAX }],
+            },
+            audit: Audit::open(&dir.0.join("audit.ndjson"), [1; 32]).unwrap(),
+            leases: Vec::new(),
+            next_peer: 1,
+            next_fresh_join: Instant::now(),
+        };
+        let mut pending = Pending::default();
+        let server = &bound.endpoint;
+        let join = || async {
+            timeout(CONNECT_TIMEOUT, async {
+                tokio::join!(
+                    async {
+                        let conn = client.connect_with(pin_config.clone(), server.local_addr().unwrap(), NAME)
+                            .unwrap().await.unwrap();
+                        let (mut send, recv) = conn.open_bi().await.unwrap();
+                        write_control(&mut send, &Request::player(token, None)).await.unwrap();
+                        send.finish().unwrap();
+                        (conn, recv)
+                    },
+                    async { handshake(server.accept().await.unwrap()).await.unwrap() },
+                )
+            }).await.unwrap()
+        };
+
+        let ((first, _), control) = join().await;
+        gateway.next_fresh_join = Instant::now() + Duration::from_secs(1);
+        let ip = control.conn.remote_address().ip();
+        gateway.admit(ip, control, &mut pending).await.unwrap();
+        first.close(9u8.into(), b"network lost before ready");
+        timeout(Duration::from_millis(500), async {
+            while !gateway.leases[0].active.as_ref().unwrap().task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("a dead connection must not wait for the Ready slot");
+        gateway.maintain().await.unwrap();
+        assert!(gateway.leases.is_empty(), "no ticket or relay traffic could have escaped");
+
+        let ((_retry, mut recv), control) = join().await;
+        gateway.admit(ip, control, &mut pending).await.unwrap();
+        assert!(matches!(read_control::<Reply>(&mut recv).await, Ok(Reply::Ready { .. })));
+        gateway.stop(None).await.unwrap();
     }
 }
