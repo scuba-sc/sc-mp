@@ -715,7 +715,10 @@ mod tests {
             let (player, gateway) = tokio::join!(connecting, async { server.accept().await.unwrap().await });
             let (player, gateway) = (player.unwrap(), gateway.unwrap());
             let mut tx = Tx::new(&gateway, true).unwrap();
-            tx.pace_pose = true; // Exercise the non-Linux policy on both hosted OSes.
+            #[cfg(target_os = "linux")]
+            {
+                tx.pace_pose = true; // Also exercise the portable policy on Linux.
+            }
             let mut queue = Queue::new();
             let mut counters = Counters::default();
             let now = Instant::now();

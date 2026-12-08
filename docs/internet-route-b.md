@@ -115,10 +115,13 @@ change the unauthenticated admission limits or either forwarding queue cap.
 The gateway staggers fresh authorized Joins to spread their membership and
 roster bursts. Each admitted player gets its own clock slot without waiting on
 another player's link. Resumes do not wait for this stagger.
-The public gateway socket also requests bounded kernel send headroom for
-healthy peers when one egress queues packets. The OS may clamp this request;
-the gateway's `listening` event reports the effective `send_buffer_bytes`.
-This is socket-wide, not another application queue or a WAN guarantee.
+On Linux, each authorized network path gets a bounded UDP send queue apart
+from the shared listener. A full path loses packets without consuming the
+listener's or another path's send buffer. On other platforms the gateway
+paces pose traffic using each connection's congestion window and RTT, and
+lets reliable frames bypass paced pose; the platform socket is still shared.
+The `listening` event reports the effective listener `send_buffer_bytes`.
+Neither mechanism reserves bandwidth on a shared physical link.
 
 The application drops data it still owns at the 250 ms deadline and counts
 those discards in `drop_expired`. It hands Quinn a fragment only when Quinn's

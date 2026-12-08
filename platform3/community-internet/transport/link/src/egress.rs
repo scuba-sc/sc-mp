@@ -62,8 +62,6 @@ pub(crate) struct Egress {
     address: SocketAddr,
     peer_buffer: usize,
     sockets: Mutex<Sockets>,
-    #[cfg(test)]
-    saturated: std::sync::atomic::AtomicUsize,
 }
 
 fn socket(local: SocketAddr, send_buffer: usize) -> io::Result<Socket> {
@@ -92,8 +90,6 @@ impl Egress {
             listener,
             peer_buffer,
             sockets: Mutex::default(),
-            #[cfg(test)]
-            saturated: std::sync::atomic::AtomicUsize::new(0),
         });
         let endpoint = Endpoint::new_with_abstract_socket(
             EndpointConfig::default(), Some(config), egress.clone(), runtime,
@@ -190,13 +186,7 @@ impl AsyncUdpSocket for Egress {
         // Reporting WouldBlock here would spin Quinn's destination-blind poller.
         let path = peer.as_deref().unwrap_or(&self.listener);
         match path.state.send((&path.socket).into(), transmit) {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                #[cfg(test)]
-                if peer.is_some() {
-                    self.saturated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                Ok(())
-            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
             result => result,
         }
     }
@@ -233,8 +223,24 @@ impl AsyncUdpSocket for Egress {
 mod tests {
     use super::*;
     use route_b_wire::{Failure, Metrics, forward};
-    use std::{sync::atomic::Ordering, time::Duration};
+    use std::{os::fd::AsRawFd, time::Duration};
     use tokio::time::{sleep, timeout};
+
+    fn write_blocked(socket: &UdpSocket) -> bool {
+        let mut descriptor = libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        // A live descriptor in this process and one initialized pollfd.
+        let result = unsafe { libc::poll(&mut descriptor, 1, 0) };
+        assert!(result >= 0, "checking UDP write readiness: {}", io::Error::last_os_error());
+        descriptor.revents & libc::POLLOUT == 0
+    }
+
+    fn queued_bytes(socket: &UdpSocket) -> libc::c_int {
+        let mut queued = 0;
+        // TIOCOUTQ writes one integer for this live UDP descriptor.
+        let result = unsafe { libc::ioctl(socket.as_raw_fd(), libc::TIOCOUTQ, &raw mut queued) };
+        assert_eq!(result, 0, "checking UDP output queue: {}", io::Error::last_os_error());
+        queued
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires the CI network namespace with a shaped slow loopback destination"]
@@ -253,7 +259,9 @@ mod tests {
             tokio::join!(connect(&slow), async { server.accept().await.unwrap().await })
         }).await.unwrap();
         let (_slow_client, slow_conn) = (slow_client.unwrap(), slow_conn.unwrap());
-        let _slow_path = PeerEgress::new(&egress, &slow_conn).unwrap();
+        let slow_path = PeerEgress::new(&egress, &slow_conn).unwrap();
+        let slow_socket = &slow_path._socket.socket;
+        assert!(socket2::SockRef::from(slow_socket).send_buffer_size().unwrap() <= 16 * 1024);
         let (healthy_client, healthy_conn) = timeout(Duration::from_secs(2), async {
             tokio::join!(connect(&healthy), async { server.accept().await.unwrap().await })
         }).await.unwrap();
@@ -269,7 +277,7 @@ mod tests {
         });
 
         // Exercise the production UDP boundary rather than stopping the application reader.
-        // These packets need no QUIC interpretation; their bytes occupy the real netem queue.
+        // These packets need no QUIC interpretation; their bytes occupy the real kernel queue.
         let flood = tokio::spawn({
             let egress = Arc::clone(&egress);
             let destination = slow_conn.remote_address();
@@ -285,26 +293,29 @@ mod tests {
             }
         });
         timeout(Duration::from_secs(1), async {
-            while egress.saturated.load(Ordering::Relaxed) == 0 {
+            while !write_blocked(slow_socket) {
                 sleep(Duration::from_millis(1)).await;
             }
-        }).await.expect("the shaped peer must fill its constrained kernel send queue");
+        }).await.unwrap_or_else(|_| panic!("slow UDP socket never backpressured; {} queued bytes", queued_bytes(slow_socket)));
+        let queued = queued_bytes(slow_socket);
+        assert!(queued >= send_buffer as libc::c_int / 2, "slow socket not saturated: {queued} bytes");
+        assert!(!write_blocked(&egress.listener.socket), "the handshake socket must retain capacity");
 
         let mut frame = [0u8; 80];
         frame[..6].copy_from_slice(b"SCON\x01\x06");
         frame[24..28].copy_from_slice(&36u32.to_le_bytes());
         frame[28] = 1; // Core reliable DATA, as used by chat.
-        let saturated = egress.saturated.load(Ordering::Relaxed);
         timeout(Duration::from_millis(150), async {
             for marker in 0..8 {
                 frame[29] = marker;
                 core.send(&frame).await.unwrap();
                 let wire = healthy_client.read_datagram().await.unwrap();
                 assert_eq!(&wire[12..], &frame);
+                assert!(write_blocked(slow_socket), "slow socket drained during the healthy sample");
                 sleep(Duration::from_millis(2)).await;
             }
         }).await.expect("the healthy peer must receive all chat while the slow UDP queue is full");
-        assert!(egress.saturated.load(Ordering::Relaxed) > saturated);
+        eprintln!("8 healthy chat datagrams crossed in <150 ms while the slow socket was not writable ({queued} queued bytes)");
         flood.abort();
         forwarder.abort();
     }
