@@ -40,7 +40,6 @@ const MAX_PER_IP: usize = 4;
 const MAX_VERIFIERS: usize = 256;
 const MAX_CONFIG: usize = 16 * 1024;
 const MAX_TOKEN_FILE: usize = 64 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(750);
 const RELAY_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
@@ -527,7 +526,7 @@ struct Control {
 
 async fn handshake(incoming: Incoming) -> Option<Control> {
     let connecting = incoming.accept().ok()?;
-    let conn = timeout(CONNECT_TIMEOUT, connecting).await.ok()?.ok()?;
+    let conn = timeout(crate::tls::HANDSHAKE_BUDGET, connecting).await.ok()?.ok()?;
     let stream = match timeout(REQUEST_TIMEOUT, conn.accept_bi()).await {
         Ok(Ok(stream)) => stream,
         _ => {
@@ -871,14 +870,14 @@ impl Gateway {
         }
         let resumed = matches!(event, Event::Resumed);
         let now = Instant::now();
-        let ready_at = if resumed {
+        let spacing = FRESH_JOIN_SPACING.saturating_sub(control.conn.rtt());
+        let ready_at = if resumed || spacing.is_zero() {
             now
         } else {
-            // Stagger only fresh, authorized Joins. The relay sends new membership and
-            // roster traffic to every player for each Join. Reserve a clock slot, not a
-            // wait on another link: an admitted peer's network cannot hold later slots.
+            // Avoid adding a slot delay to paths already paying its interval in RTT.
+            // An admitted peer never waits for another link's progress.
             let at = self.next_fresh_join.max(now);
-            self.next_fresh_join = at + FRESH_JOIN_SPACING;
+            self.next_fresh_join = at + spacing;
             at
         };
         let lease = &mut self.leases[index];
@@ -1151,7 +1150,7 @@ mod ready_tests {
         let mut pending = Pending::default();
         let server = &bound.endpoint;
         let join = || async {
-            timeout(CONNECT_TIMEOUT, async {
+            timeout(crate::tls::HANDSHAKE_BUDGET, async {
                 tokio::join!(
                     async {
                         let conn = client.connect_with(pin_config.clone(), server.local_addr().unwrap(), NAME)

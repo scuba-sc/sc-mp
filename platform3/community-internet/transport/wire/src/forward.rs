@@ -19,6 +19,7 @@ use crate::{lab_forward::{write_chat, ChatReader, Data, LabForward}, lab_variant
 
 const MAX_QUEUED_BYTES: usize = 44_800;
 const QUINN_POLL: Duration = Duration::from_millis(1);
+const FULL_RELAY_QUEUE_GRACE: Duration = Duration::from_millis(4);
 
 // Without independent per-path kernel queues, bias the portable gateway's
 // existing one-fragment handoff toward reliable traffic. A pose budget uses
@@ -454,6 +455,7 @@ pub async fn forward(
     let mut rate = Rate::new(now, out_burst);
     let mut seq = 0u64;
     let mut awaiting_reply: Option<Instant> = None;
+    let mut full_relay_queue_until = None;
     // Use one extra byte so an oversized UDP datagram cannot pass the 1,400-byte check even on
     // platforms that report only the bytes copied into the application buffer.
     let mut udp_buf = [0; CORE_MAX + 1];
@@ -487,7 +489,19 @@ pub async fn forward(
                 path.lab.as_deref_mut(),
             )?
         };
-        let expiry = [path.fragments.deadline(), awaiting_reply, send_wake].into_iter().flatten().min();
+        // A simultaneous membership burst can reach loopback faster than Quinn takes it.
+        // Give a full gateway queue one short chance to drain before reading the next UDP
+        // frame. Never stop draining a stalled relay socket indefinitely or wait on another peer.
+        let now = Instant::now();
+        let deferred_read = if production && relay_fanout && path.outbound.frames.len() == MAX_QUEUED {
+            let until = *full_relay_queue_until.get_or_insert(now + FULL_RELAY_QUEUE_GRACE);
+            (now < until).then_some(until)
+        } else {
+            full_relay_queue_until = None;
+            None
+        };
+        let expiry = [path.fragments.deadline(), awaiting_reply, send_wake, deferred_read]
+            .into_iter().flatten().min();
         #[cfg(feature = "lab-diagnosis")]
         let expiry = expiry.into_iter().chain(path.lab.as_ref().map(|lab| lab.deadline()))
             .chain(path.chat.as_ref().and_then(|chat| chat.queue.front().map(|item| item.expires))).min();
@@ -495,7 +509,7 @@ pub async fn forward(
         macro_rules! wait_io {
             ($($additional:tt)*) => {
                 tokio::select! {
-                    result = udp.recv(&mut udp_buf) => Event::UdpRead(result),
+                    result = udp.recv(&mut udp_buf), if deferred_read.is_none() => Event::UdpRead(result),
                     result = conn.read_datagram() => Event::QuinnRead(result),
                     result = async {
                         let item = to_udp.unwrap();

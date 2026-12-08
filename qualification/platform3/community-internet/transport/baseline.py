@@ -26,6 +26,12 @@ COUNTS = (3, 15)
 PROFILES = ("clean", "rtt20", "rtt80", "rtt200", "random1", "random3", "random5",
             "burst1", "burst3", "burst5", "reorder", "slow", "outage", "restart")
 QUEUE_LIMIT = 64
+NEIGHBOR_TIMEOUT = 0.2
+NEIGHBOR_STATES = frozenset(("INCOMPLETE", "REACHABLE", "STALE", "DELAY", "PROBE",
+                             "FAILED", "NOARP", "PERMANENT"))
+NEIGHBOR_STATS = ("used", "confirmed", "updated", "refcnt", "probes")
+ARP_STATS = "/proc/net/stat/arp_cache"
+ARP_COUNTERS = ("unresolved_discards", "res_failed")
 
 
 def checked(*args, **kwargs):
@@ -82,6 +88,8 @@ class Topology:
         self.uid, self.gid = uid, gid
         self.ns = {"relay": self.relay, **{f"p{p}": name for p, name in self.players.items()}}
         self.options = {}
+        self.endpoints = {}
+        self.arp_hops = {"relay": {}}
         for name in self.ns.values():
             checked("ip", "netns", "add", name)
             stack.callback(checked, "ip", "netns", "delete", name)
@@ -90,14 +98,18 @@ class Topology:
             dev = f"p{p}"
             checked("ip", "link", "add", dev, "netns", self.relay, "type", "veth",
                     "peer", "name", "eth0", "netns", name)
-            for label, nic, ip in (("relay", dev, f"10.40.{p}.1/30"), (dev, "eth0", f"10.40.{p}.2/30")):
+            relay_ip, player_ip = f"10.40.{p}.1", f"10.40.{p}.2"
+            self.endpoints[p] = relay_ip
+            # Only these Ethernet next hops use ARP, including WireGuard's underlay.
+            self.arp_hops["relay"][dev, player_ip] = f"relay/{dev}"
+            self.arp_hops[dev] = {("eth0", relay_ip): f"{dev}/eth0"}
+            for label, nic, ip in (("relay", dev, f"{relay_ip}/30"), (dev, "eth0", f"{player_ip}/30")):
                 ns = self.ns[label]
                 checked("ip", "-n", ns, "address", "add", ip, "dev", nic)
                 checked("ip", "-n", ns, "link", "set", nic, "up")
                 options = egress(profile, p, label == "relay", count)
                 self.options[f"{label}/{nic}"] = options
                 self.exec(ns, "tc", "qdisc", "add", "dev", nic, "root", "handle", "1:", "netem", *options)
-        self.endpoints = {p: f"10.40.{p}.1" for p in self.players}
 
     @staticmethod
     def exec(ns, *args):
@@ -204,11 +216,12 @@ class Child:
 
 
 class Observations:
-    """Samples Linux queues, not in-process relay queues. Sampled maxima are lower bounds."""
+    """Samples Linux queues and IPv4 neighbors. Sampled queue maxima are lower bounds."""
     def __init__(self, topology, output):
         self.top = topology
         self.output = output / "observations.jsonl"
         self.processes = {}
+        self.no_arp_stats = set()
         self.stop = threading.Event()
         self.error = None
         self.thread = threading.Thread(target=self.run, name="lab-observations")
@@ -268,6 +281,67 @@ class Observations:
                     break
         return samples
 
+    def neighbors(self, item):
+        label, ns = item
+        sample = {"at_ns": time.monotonic_ns(), "kind": "ipv4_neighbors", "namespace": label,
+                  "source": "ip -4 -j -s neigh show nud all", "hops": None}
+        try:
+            text = subprocess.run(("ip", "-n", ns, "-4", "-j", "-s", "neigh", "show", "nud", "all"),
+                                  check=True, text=True, capture_output=True, timeout=NEIGHBOR_TIMEOUT).stdout
+            entries = json.loads(text)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            entries = None
+        if isinstance(entries, list) and all(isinstance(entry, dict) for entry in entries):
+            aliases = self.top.arp_hops[label]
+            hops = dict.fromkeys(aliases.values())
+            for entry in entries:
+                hop = aliases.get((entry.get("dev"), entry.get("dst")))
+                if hop is None:
+                    continue
+                # ip omits state for NUD_NONE and may omit individual numeric attributes.
+                state = entry.get("state", [])
+                states = state if isinstance(state, list) and all(
+                    isinstance(value, str) and value in NEIGHBOR_STATES for value in state) else None
+                hops[hop] = {"state": states, **{field: entry[field] if type(entry.get(field)) is int else None
+                                               for field in NEIGHBOR_STATS}}
+            sample["hops"] = hops
+        return sample, self.arp_counters(label, ns)
+
+    def arp_counters(self, label, ns):
+        sample = {"at_ns": time.monotonic_ns(), "kind": "ipv4_arp_counters", "namespace": label,
+                  "source": ARP_STATS, "status": "unavailable", **dict.fromkeys(ARP_COUNTERS)}
+        if label not in self.no_arp_stats:
+            # Older kernels only expose a host-wide table in init_net. Never substitute it.
+            try:
+                result = subprocess.run(
+                    ("ip", "netns", "exec", ns, "sh", "-c", 'test -e "$1" || exit 44; exec cat "$1"', "sh", ARP_STATS),
+                    text=True, capture_output=True, timeout=NEIGHBOR_TIMEOUT)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return sample
+            if result.returncode == 44:
+                self.no_arp_stats.add(label)
+            elif result.returncode == 0:
+                lines = result.stdout.splitlines()
+                if len(lines) < 2:
+                    return sample
+                columns = lines[0].split()
+                cpu_rows = [line.split() for line in lines[1:]]
+                for field in ARP_COUNTERS:
+                    if field in columns:
+                        column = columns.index(field)
+                        try:
+                            sample[field] = sum(int(cpu[column], 16) for cpu in cpu_rows)
+                        except (IndexError, ValueError):
+                            continue
+                if sample["unresolved_discards"] is not None:
+                    sample["status"] = "ok"
+                elif "unresolved_discards" not in columns:
+                    sample["status"] = "unsupported"
+                return sample
+        if label in self.no_arp_stats:
+            sample["status"] = "unsupported"
+        return sample
+
     def run(self):
         try:
             with self.output.open("w", encoding="utf-8") as sink, ThreadPoolExecutor(max_workers=8) as pool:
@@ -275,6 +349,9 @@ class Observations:
                     at = time.monotonic()
                     for group in (*pool.map(self.qdiscs, self.top.ns.items()),
                                   *map(self.sockets, self.processes.copy().items())):
+                        for sample in group:
+                            sink.write(json.dumps(sample, separators=(",", ":")) + "\n")
+                    for group in pool.map(self.neighbors, self.top.ns.items()):
                         for sample in group:
                             sink.write(json.dumps(sample, separators=(",", ":")) + "\n")
                     self.stop.wait(max(0, 0.5 - (time.monotonic() - at)))
@@ -290,6 +367,8 @@ def summarize_queues(path, count):
             sample = json.loads(line)
             if sample["kind"] == "relay_rss":
                 rss.append(sample)
+                continue
+            if sample["kind"] not in ("qdisc", "udp"):
                 continue
             key = sample["hop"]
             q = queues.setdefault(key, {"samples": 0, "peak": {}, "drops_by_instance": {}})

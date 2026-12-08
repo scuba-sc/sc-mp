@@ -254,6 +254,7 @@ class Gate:
         self.delay = delay
         self.paused = threading.Event()
         self.dropped = threading.Event()
+        self.retried = threading.Event()
         self.stop = threading.Event()
         self.error = False
         self.thread = threading.Thread(target=self._forward, daemon=True)
@@ -280,6 +281,9 @@ class Gate:
                 if source == self.target:
                     if client is None:
                         continue
+                    # QUIC v1 Retry is an unencrypted long-header packet (RFC 9000).
+                    if len(data) >= 5 and data[0] & 0xf0 == 0xf0 and data[1:5] == b"\0\0\0\1":
+                        self.retried.set()
                     destination = client
                 elif source[0] == LOOPBACK:
                     client = source
@@ -429,6 +433,23 @@ def relay_profile_negative(lab):
         "sco-relay: --loopback requires the stock peer_timeout_ms of 30000"
     ], "relay did not refuse a non-stock loopback peer timeout before bind with a generic diagnostic")
     print("Route B: non-stock loopback relay profile refused before bind", flush=True)
+
+
+def initial_probe_after_blackout(lab, gateway, gateway_port):
+    with closing(udp()) as core, Gate(gateway_port, delay=0.10) as gate:
+        gate.block()
+        invite = lab.invite("initial-blackout", gate.port)
+        with lab.player("initial blackout", invite, core.getsockname()[1]) as player:
+            require(gate.dropped.wait(2), "initial blackout did not intercept a packet")
+            # At 200 ms RTT the last usable probe must leave room for the
+            # production gateway's Retry and the pinned TLS server flight.
+            time.sleep(2.50)
+            gate.restore()
+            player.event("ready", seconds=2, resumed=False)
+            require(gate.retried.is_set(), "delayed cold Join did not exercise gateway Retry")
+            setup = player.event("join_setup", outcome="ready")
+            require(2500 <= setup["dial_ms"] < 4000, "delayed pinned dial missed its four-second budget")
+            gateway.event("ready", resumed=False)
 
 
 def admission_negatives(lab, gateway_port):
@@ -683,6 +704,10 @@ def run(relay, core, link, probe):
                                      f"max_players = 2\nport = {relay_port}\nannounce_interval_ms = 1000\n")
         with Child("stock relay", [relay, "--loopback", relay_config], relay=True) as real_relay:
             real_relay.event("relay_ready")
+            setup = lab.gateway_config("initial", endpoint(relay_port), "initial-audit.ndjson")
+            with lab.gateway("initial gateway", setup) as gateway:
+                initial_probe_after_blackout(lab, gateway, lab.port(gateway))
+            lab.secrets_absent((lab.root / "initial-audit.ndjson").read_text(encoding="utf-8"))
             config = lab.gateway_config("gateway", endpoint(relay_port), "gateway-audit.ndjson")
             with lab.gateway("gateway", config) as gateway:
                 gateway_port = lab.port(gateway)
