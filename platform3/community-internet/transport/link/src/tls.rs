@@ -16,6 +16,7 @@ use x509_parser::{certificate::X509Certificate, prelude::FromDer, time::ASN1Time
 const ALPN: &[u8] = b"sco-route-b/1";
 const TLS_FILE_LIMIT: u64 = 64 * 1024;
 const INITIAL_WINDOW_BYTES: u64 = 12_000;
+const INITIAL_RTT: Duration = Duration::from_millis(125);
 
 fn datagram_controller() -> Arc<quinn::congestion::BbrConfig> {
     let mut bbr = quinn::congestion::BbrConfig::default();
@@ -48,7 +49,18 @@ fn transport(incoming_control: bool) -> Arc<quinn::TransportConfig> {
     }
     // The measured jitter path repeatedly drove Cubic to its minimum window.
     // Use Quinn's delivery-model controller and packet pacer, not a deeper FIFO.
-    config.congestion_controller_factory(datagram_controller());
+    let mut ack = quinn::AckFrequencyConfig::default();
+    ack.ack_eliciting_threshold(7u32.into())
+        .reordering_threshold(7u32.into());
+    config
+        // Start probing sooner than the general Internet default, without racing the 200 ms
+        // design path. Quinn uses observed RTTs once acknowledgement arrives.
+        .initial_rtt(INITIAL_RTT)
+        // Delay variation can reorder more than three packets on the busy fan-out path.
+        // Avoid a reverse-leg ACK for every reordered packet; the ACK delay remains bounded.
+        .packet_threshold(8)
+        .ack_frequency_config(Some(ack))
+        .congestion_controller_factory(datagram_controller());
     Arc::new(config)
 }
 
@@ -202,13 +214,18 @@ impl ServerCertVerifier for PinnedIdentity {
 }
 
 #[cfg(test)]
-pub(crate) fn test_server(name: &str) -> (quinn::Endpoint, [u8; 32]) {
+pub(crate) fn test_server_config(name: &str) -> (quinn::ServerConfig, [u8; 32]) {
     use rustls::pki_types::PrivatePkcs8KeyDer;
     let rcgen::CertifiedKey { cert, key_pair } =
         rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
     let pin = Sha256::digest(key_pair.public_key_der()).into();
     let key = PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into();
-    let config = server_config(vec![cert.der().clone()], key).unwrap();
+    (server_config(vec![cert.der().clone()], key).unwrap(), pin)
+}
+
+#[cfg(test)]
+pub(crate) fn test_server(name: &str) -> (quinn::Endpoint, [u8; 32]) {
+    let (config, pin) = test_server_config(name);
     (quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap(), pin)
 }
 

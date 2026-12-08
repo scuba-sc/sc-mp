@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::framing::{valid_core, Encoded, Rate, Reassembly, CORE_MAX, FRESHNESS};
+use crate::framing::{
+    latency_sensitive, valid_core, Encoded, Rate, Reassembly, CORE_MAX, FRESHNESS, GATEWAY_BURST,
+    MAX_QUEUED, PLAYER_BURST,
+};
 use crate::{Counters, Discard, Failure, Metrics, MIN_QUIC_DATAGRAM};
 use bytes::Bytes;
-use quinn::{Connection, SendDatagramError};
+use quinn::{Connection, SendDatagramError, Side};
 use std::collections::VecDeque;
 use std::future::{pending, Future};
 use std::io;
@@ -14,25 +17,38 @@ use tokio::time::{sleep_until, Instant};
 #[cfg(feature = "lab-diagnosis")]
 use crate::{lab_forward::{write_chat, ChatReader, Data, LabForward}, lab_variant};
 
-const MAX_QUEUED: usize = 32;
 const MAX_QUEUED_BYTES: usize = 44_800;
 const QUINN_POLL: Duration = Duration::from_millis(1);
+
+// Without independent per-path kernel queues, bias the portable gateway's
+// existing one-fragment handoff toward reliable traffic. A pose budget uses
+// at most half the path's current congestion window per observed RTT.
+const PACE_GATEWAY_POSE: bool = !cfg!(target_os = "linux");
+
+fn pose_spacing(rtt: Duration, cwnd: u64, size: usize) -> Duration {
+    let packets = (cwnd / (2 * MIN_QUIC_DATAGRAM as u64)).max(1);
+    let fragments = if size > crate::framing::FRAGMENT_BYTES { 2 } else { 1 };
+    (rtt * fragments / packets.min(u64::from(u32::MAX)) as u32).clamp(QUINN_POLL, FRESHNESS)
+}
 
 struct Tx {
     remainder: Option<(Bytes, Instant)>,
     empty_space: usize,
+    pose_after: Option<Instant>,
+    pace_pose: bool,
     #[cfg(feature = "lab-diagnosis")]
     buffer32: bool,
 }
 
 impl Tx {
-    fn new(conn: &Connection) -> Result<Self, Failure> {
+    fn new(conn: &Connection, production: bool) -> Result<Self, Failure> {
         let empty_space = conn.datagram_send_buffer_space();
         if empty_space < MIN_QUIC_DATAGRAM {
             return Err(Failure::VersionMismatch);
         }
         Ok(Self {
-            remainder: None, empty_space,
+            remainder: None, empty_space, pose_after: None,
+            pace_pose: production && PACE_GATEWAY_POSE && conn.side() == Side::Server,
             #[cfg(feature = "lab-diagnosis")]
             buffer32: lab_variant() == "buffer32",
         })
@@ -75,11 +91,20 @@ impl Tx {
             if blocked {
                 return Ok(Some(next));
             }
-            let (fragment, rest, expires) = match self.remainder.take() {
-                Some((fragment, expires)) => (fragment, None, expires),
+            let (fragment, rest, expires, pose_size) = match self.remainder.take() {
+                Some((fragment, expires)) => (fragment, None, expires, None),
                 None => {
-                    let item = queue.pop().unwrap();
-                    (item.value.first, item.value.second, item.expires)
+                    let pose_deadline = self.pose_after.filter(|at| self.pace_pose && *at > now);
+                    let item = if let Some(at) = pose_deadline {
+                        match queue.pop_protected() {
+                            Some(item) => item,
+                            None => return Ok(Some(at.min(queue.front().unwrap().expires))),
+                        }
+                    } else {
+                        queue.pop().unwrap()
+                    };
+                    let pose_size = (self.pace_pose && !item.protected).then_some(item.size);
+                    (item.value.first, item.value.second, item.expires, pose_size)
                 }
             };
             #[cfg(feature = "lab-diagnosis")]
@@ -90,6 +115,10 @@ impl Tx {
             }
             match conn.send_datagram(fragment) {
                 Ok(()) => {
+                    if let Some(size) = pose_size {
+                        let path = conn.stats().path;
+                        self.pose_after = Some(now + pose_spacing(path.rtt, path.cwnd, size));
+                    }
                     #[cfg(feature = "lab-diagnosis")]
                     if let Some(lab) = lab.as_deref_mut() {
                         lab.fragment_handed.add(wire_size);
@@ -120,6 +149,7 @@ struct Timed<T> {
     value: T,
     size: usize,
     expires: Instant,
+    protected: bool,
     #[cfg(feature = "lab-diagnosis")]
     pose: Option<(u64, u32)>,
 }
@@ -150,6 +180,13 @@ impl<T> Queue<T> {
         Some(entry)
     }
 
+    fn pop_protected(&mut self) -> Option<Timed<T>> {
+        let index = self.frames.iter().position(|entry| entry.protected)?;
+        let entry = self.frames.remove(index).unwrap();
+        self.bytes -= entry.size;
+        Some(entry)
+    }
+
     fn expire(&mut self, now: Instant, counters: &mut Counters) {
         while self.front().is_some_and(|entry| entry.expires <= now) {
             let _ = self.pop();
@@ -170,13 +207,27 @@ impl<T> Queue<T> {
         Some(true)
     }
 
+    #[cfg(any(test, feature = "lab-diagnosis"))]
     fn push(&mut self, value: T, size: usize, now: Instant, counters: &mut Counters) {
+        self.push_protected(value, size, now, counters, false);
+    }
+
+    fn push_protected(&mut self, value: T, size: usize, now: Instant, counters: &mut Counters, protected: bool) {
         self.expire(now, counters);
         while self.frames.len() == MAX_QUEUED || self.bytes + size > MAX_QUEUED_BYTES {
-            let _ = self.pop();
             counters.discard(Discard::Full, 1);
+            // Fresh pose traffic must not evict a pending control or reliable frame. If all
+            // entries are protected, keep the earliest pending units to unblock Core's streams.
+            if self.front().is_some_and(|entry| !entry.protected) {
+                self.pop();
+            } else if let Some(i) = self.frames.iter().position(|entry| !entry.protected) {
+                self.bytes -= self.frames.remove(i).unwrap().size;
+            } else {
+                return;
+            }
         }
         self.insert(value, size, now);
+        self.frames.back_mut().unwrap().protected = protected;
         self.high(counters);
     }
 
@@ -186,7 +237,7 @@ impl<T> Queue<T> {
         #[cfg(not(feature = "lab-diagnosis"))]
         let freshness = FRESHNESS;
         self.frames.push_back(Timed {
-            value, size, expires: now + freshness,
+            value, size, expires: now + freshness, protected: false,
             #[cfg(feature = "lab-diagnosis")]
             pose: None,
         });
@@ -364,8 +415,20 @@ pub async fn forward(
     }
 
     let now = Instant::now();
+    let relay_fanout = conn.side() == Side::Server;
     #[cfg(feature = "lab-diagnosis")]
     let variant = lab_variant();
+    #[cfg(feature = "lab-diagnosis")]
+    let production = variant == "off";
+    #[cfg(not(feature = "lab-diagnosis"))]
+    let production = true;
+    // Concurrent Core membership updates create bursts in both directions (including return
+    // ACKs). Credits are per authenticated connection; the host fans out to all players.
+    let (out_burst, in_burst) = match (production, relay_fanout) {
+        (false, _) => (64, 64), // Historical diagnostic variants.
+        (true, false) => (PLAYER_BURST, GATEWAY_BURST),
+        (true, true) => (GATEWAY_BURST, PLAYER_BURST),
+    };
     #[cfg(feature = "lab-diagnosis")]
     let freshness = match variant {
         "deadline1rtt" => conn.rtt().clamp(Duration::from_millis(25), Duration::from_secs(1)),
@@ -373,8 +436,8 @@ pub async fn forward(
         _ => FRESHNESS,
     };
     let mut path = Path {
-        outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(conn)?,
-        fragments: Reassembly::new(now), metrics,
+        outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(conn, production)?,
+        fragments: Reassembly::new(now, in_burst), metrics,
         #[cfg(feature = "lab-diagnosis")]
         lab: (variant != "off").then(|| Box::new(LabForward::new(conn, udp_reply_timeout.is_some(), now))),
         #[cfg(feature = "lab-diagnosis")]
@@ -388,7 +451,7 @@ pub async fn forward(
         path.inbound.freshness = freshness;
         path.fragments.diagnose_with_freshness(freshness);
     }
-    let mut rate = Rate::new(now);
+    let mut rate = Rate::new(now, out_burst);
     let mut seq = 0u64;
     let mut awaiting_reply: Option<Instant> = None;
     // Use one extra byte so an oversized UDP datagram cannot pass the 1,400-byte check even on
@@ -472,13 +535,22 @@ pub async fn forward(
                 } else {
                     awaiting_reply = None;
                     #[cfg(feature = "lab-diagnosis")]
-                    let data = path.lab.as_mut().map_or(Data::Other, |lab| lab.inspect(&udp_buf[..n], true));
+                    let data = path.lab.as_mut().map(|lab| lab.inspect(&udp_buf[..n], true));
                     if rate.accept(now) {
                         seq = seq.checked_add(1).ok_or(Failure::NetworkLost)?;
-                        #[cfg(not(feature = "lab-diagnosis"))]
-                        path.outbound.push(Encoded::new(seq, &udp_buf[..n]), n, now, up);
                         #[cfg(feature = "lab-diagnosis")]
-                        path.send_chat_or_datagram(data, seq, &udp_buf[..n], now, up);
+                        let handled = if let Some(data) = data {
+                            path.send_chat_or_datagram(data, seq, &udp_buf[..n], now, up);
+                            true
+                        } else {
+                            false
+                        };
+                        #[cfg(not(feature = "lab-diagnosis"))]
+                        let handled = false;
+                        if !handled {
+                            let frame = &udp_buf[..n];
+                            path.outbound.push_protected(Encoded::new(seq, frame), n, now, up, latency_sensitive(frame));
+                        }
                     } else {
                         up.discard(Discard::Rate, 1);
                     }
@@ -500,7 +572,8 @@ pub async fn forward(
                         lab.inspect(&frame, false);
                     }
                     let size = frame.len();
-                    path.inbound.push(frame, size, now, down);
+                    let protected = production && latency_sensitive(&frame);
+                    path.inbound.push_protected(frame, size, now, down, protected);
                 }
             }
             Event::QuinnRead(Err(_)) => return Err(Failure::NetworkLost),
@@ -586,12 +659,37 @@ mod tests {
         assert_eq!(stats.queue_high_water_bytes, 44_800);
     }
 
-    #[tokio::test]
-    async fn closing_with_fragment_in_flight_counts_one_discard() {
+    #[test]
+    fn poses_cannot_evict_older_control_or_reliable_frames() {
+        let now = Instant::now();
+        let mut stats = Counters::default();
+        let mut q = Queue::new();
+        q.push_protected(0, CORE_MAX, now, &mut stats, true);
+        for id in 1..MAX_QUEUED {
+            q.push(id, CORE_MAX, now, &mut stats);
+        }
+        q.push_protected(MAX_QUEUED, CORE_MAX, now, &mut stats, true);
+        assert_eq!(q.pop().unwrap().value, 0);
+        assert_eq!(q.pop().unwrap().value, 2);
+        assert_eq!(q.frames.back().unwrap().value, MAX_QUEUED);
+        assert_eq!(stats.drop_full, 1);
+
+        let mut q = Queue::new();
+        for id in 0..MAX_QUEUED {
+            q.push_protected(id, CORE_MAX, now, &mut stats, true);
+        }
+        q.push(MAX_QUEUED, CORE_MAX, now, &mut stats);
+        q.push_protected(MAX_QUEUED + 1, CORE_MAX, now, &mut stats, true);
+        assert_eq!(q.bytes, MAX_QUEUED_BYTES);
+        assert_eq!(q.pop().unwrap().value, 0);
+        assert_eq!(q.frames.back().unwrap().value, MAX_QUEUED - 1);
+        assert_eq!(stats.drop_full, 3);
+    }
+
+    fn test_endpoints() -> (quinn::Endpoint, quinn::Endpoint, &'static str) {
         use quinn::rustls::{pki_types::PrivatePkcs8KeyDer, RootCertStore};
         use quinn::{ClientConfig, Endpoint, ServerConfig};
         use std::sync::Arc;
-        use tokio::time::timeout;
 
         let name = "localhost";
         let rcgen::CertifiedKey { cert, key_pair } =
@@ -604,6 +702,46 @@ mod tests {
         let server = Endpoint::server(server_config, loopback).unwrap();
         let mut client = Endpoint::client(loopback).unwrap();
         client.set_default_client_config(ClientConfig::with_root_certificates(Arc::new(roots)).unwrap());
+        (server, client, name)
+    }
+
+    #[tokio::test]
+    async fn portable_pose_admission_leaves_room_for_reliable_traffic() {
+        use tokio::time::timeout;
+
+        let (server, client, name) = test_endpoints();
+        timeout(Duration::from_secs(2), async {
+            let connecting = client.connect(server.local_addr().unwrap(), name).unwrap();
+            let (player, gateway) = tokio::join!(connecting, async { server.accept().await.unwrap().await });
+            let (player, gateway) = (player.unwrap(), gateway.unwrap());
+            let mut tx = Tx::new(&gateway, true).unwrap();
+            #[cfg(target_os = "linux")]
+            {
+                tx.pace_pose = true; // Also exercise the portable policy on Linux.
+            }
+            let mut queue = Queue::new();
+            let mut counters = Counters::default();
+            let now = Instant::now();
+            let pump = |tx: &mut Tx, queue: &mut Queue<Encoded>, counters: &mut Counters, at| {
+                tx.pump(&gateway, queue, at, counters, #[cfg(feature = "lab-diagnosis")] None).unwrap()
+            };
+
+            queue.push(Encoded::new(1, &[0; 100]), 100, now, &mut counters);
+            pump(&mut tx, &mut queue, &mut counters, now);
+            assert_eq!(player.read_datagram().await.unwrap()[11], 1);
+            queue.push(Encoded::new(2, &[0; 100]), 100, now, &mut counters);
+            queue.push_protected(Encoded::new(3, &[0; 100]), 100, now, &mut counters, true);
+            pump(&mut tx, &mut queue, &mut counters, now);
+            assert_eq!(player.read_datagram().await.unwrap()[11], 3, "chat must bypass this path's paced pose");
+            pump(&mut tx, &mut queue, &mut counters, now + FRESHNESS);
+            assert_eq!((counters.tx_datagrams, counters.drop_expired), (2, 1));
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closing_with_fragment_in_flight_counts_one_discard() {
+        use tokio::time::timeout;
+        let (server, client, name) = test_endpoints();
 
         timeout(Duration::from_secs(3), async {
             let connecting = client.connect(server.local_addr().unwrap(), name).unwrap();
@@ -612,8 +750,8 @@ mod tests {
             let now = Instant::now();
             let metrics = Metrics::default();
             let mut path = Path {
-                outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(&conn).unwrap(),
-                fragments: Reassembly::new(now), metrics: &metrics,
+                outbound: Queue::new(), inbound: Queue::new(), tx: Tx::new(&conn, true).unwrap(),
+                fragments: Reassembly::new(now, 64), metrics: &metrics,
                 #[cfg(feature = "lab-diagnosis")]
                 lab: None,
                 #[cfg(feature = "lab-diagnosis")]

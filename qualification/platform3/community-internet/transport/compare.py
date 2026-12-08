@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""One paired stock-direct / Route B workload on the same isolated hosted runner."""
+"""Measure matched stock UDP, Route B and optional WireGuard workloads on one isolated runner."""
 import argparse
 import hashlib
 import json
@@ -16,6 +16,9 @@ from baseline import (Child, COUNTS, NS, PLAYER_PORT_BASE, PORT, PROFILES, check
                       digest, duration, run_case, wait_until)
 SHARDS = 10
 REPETITIONS = range(1, 6)
+PAIR_LANES = ("direct", "candidate")
+FULL_LANES = (*PAIR_LANES, "wireguard")
+ROUTE_ORDERS = {"direct-first": FULL_LANES, "candidate-first": ("candidate", "wireguard", "direct")}
 FOCUSED = (
     ((3, "clean", 1), (3, "rtt200", 1), (3, "burst5", 1)),
     *(((15, profile, 1),) for profile in ("clean", "rtt80", "rtt200", "random5", "burst3", "burst5", "reorder", "slow")),
@@ -91,10 +94,22 @@ class Status(Child):
             self.poll(complete=True)
         rows = {}
         ready, terminal = [], []
+        egress_discards = {}
+        non_peer_discards = {"shared": 0, "unassigned": 0}
         status_loss = dict(dropped_lifecycle=0, dropped_counters=0)
         for r in self.records:
             if r["event"] == "ready":
                 ready.append(r)
+            if r["event"] == "egress_discards":
+                scope, peer, count = r.get("scope"), r.get("peer"), r.get("queue_full_datagrams")
+                if type(count) is not int or count < 0:
+                    raise ValueError("invalid gateway egress discard count")
+                if scope == "peer" and type(peer) is int and peer > 0:
+                    egress_discards[peer] = egress_discards.get(peer, 0) + count
+                elif peer is None and scope in ("shared", "unassigned"):
+                    non_peer_discards[scope] += count
+                else:
+                    raise ValueError("invalid gateway egress discard scope")
             if r["event"] == "status_loss":
                 for key in status_loss:
                     if type(r.get(key)) is not int or r[key] < 0:
@@ -126,6 +141,8 @@ class Status(Child):
         return {"counters": list(rows.values()),
                 "forwarding_ready": ready,
                 "terminal_counters": terminal,
+                "egress_queue_full_discards_by_peer": egress_discards,
+                "egress_queue_full_discards_without_single_owner": non_peer_discards,
                 "status_loss": status_loss,
                 "failure_status": [r for r in self.records if r["event"] == "failure"],
                 "stopped": any(r["event"] == "state" and r.get("state") == "stopped" for r in self.records),
@@ -341,6 +358,15 @@ def exception_record(exc):
     return {**row, "detail": str(exc)}
 
 
+def order_for_repeat(route_order, repeat):
+    if route_order is None:
+        return PAIR_LANES if repeat % 2 else PAIR_LANES[::-1]
+    a, b, c = ROUTE_ORDERS[route_order]
+    # Visit every slot for all three routes. The second full run rotates each
+    # route into a different slot at the same repetition.
+    return ((a, b, c), (b, c, a), (c, a, b), (a, c, b), (c, b, a))[repeat - 1]
+
+
 def schedule():
     """Balance by nominal netem workload, never overlap cells on a runner."""
     jobs = [[] for _ in range(SHARDS)]
@@ -367,6 +393,8 @@ def args_for_job():
     mode.add_argument("--full", action="store_true", help="run the selected sequential shard of the five-repeat matrix")
     mode.add_argument("--focused", action="store_true", help="run the selected production-screening shard")
     parser.add_argument("--qualify-full", action="store_true", help="retain all measurements in the gated full matrix")
+    parser.add_argument("--route-order", choices=ROUTE_ORDERS,
+                        help="include WireGuard and select the first order of the counterbalanced full matrix")
     parser.add_argument("--head", required=True)
     parser.add_argument("--core", required=True)
     parser.add_argument("--runner", required=True)
@@ -374,6 +402,8 @@ def args_for_job():
     args = parser.parse_args()
     if args.qualify_full and not args.full:
         parser.error("--qualify-full requires --full")
+    if args.route_order and not args.qualify_full:
+        parser.error("--route-order requires --qualify-full")
     if args.focused and args.shard >= len(FOCUSED):
         parser.error("no focused cells on the selected shard")
     args.qualification = args.focused or args.qualify_full
@@ -410,8 +440,11 @@ def observe_case(args, output, profile, variant, seconds):
 def run_pair(args, common, output):
     output.mkdir()
     receipt = {**common, "repeat": args.repeat, "players": args.players, "profile": args.profile, "runs": {}}
+    order = order_for_repeat(args.route_order, args.repeat)
+    if args.route_order:
+        receipt["lane_order"] = order
     try:
-        for variant in ("direct", "candidate") if args.repeat % 2 else ("candidate", "direct"):
+        for variant in order:
             control = None
             if args.profile == "slow":
                 control = observe_case(args, output / f"{variant}-control", "clean", variant, duration("slow"))
@@ -429,8 +462,15 @@ def run_pair(args, common, output):
                     result["slow_peer_delta_vs_matched_clean"] = delta(control, result, "other_to_other")
     finally:
         (output / "pair.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    return {kind: ("control_failed" if r.get("matched_clean", {}).get("status") == "failed" else r["status"])
-            for kind, r in receipt["runs"].items()}
+
+    def outcome(run):
+        status = run["status"]
+        control = run.get("matched_clean")
+        if status == "measured" and control is not None and control["status"] != "measured":
+            return f"control_{control['status']}"
+        return status
+
+    return {kind: outcome(run) for kind, run in receipt["runs"].items()}
 
 
 def main():
@@ -443,6 +483,8 @@ def main():
         common.update(mode="focused")
     elif args.qualify_full:
         common.update(mode="qualified-full")
+        if args.route_order:
+            common["route_order"] = args.route_order
     selected = FOCUSED[args.shard] if args.focused else schedule()[args.shard] if args.full else [(3, "clean", 1)]
     any_failed = False
     for count, profile, repeat in selected:

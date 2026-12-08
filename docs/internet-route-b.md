@@ -93,18 +93,35 @@ post-quantum key exchange.
 
 The starting lab bounds below are design limits, not measured budgets. Track
 capacities separately by hop and direction, and count bytes as well as items.
-Every forwarder is nonblocking. A full queue evicts the oldest complete
-transport datagram in that direction, not necessarily an application pose:
-Core frames can carry reliable traffic, so the helper never claims to know the
-application priority. Never grow the queue or hold up the other direction. Core
-may retransmit reliable units; there is no new chat replay or delivery receipt.
+Every forwarder is nonblocking. On a full queue, discard the oldest entry
+that is neither Core control nor reliable data. If none exists, reject the
+incoming datagram so the earliest pending Core traffic can still unblock its
+ordered streams. Never grow the queue or hold up another peer or direction.
+This uses only the public Core wire header and DATA reliability flag; Core
+still authenticates and interprets messages and owns all retries.
 
 | Hop or queue | Bound and overload behavior |
 | --- | --- |
 | Existing game-side Core and relay | Preserve Core's existing bounded reliable/unreliable queues and retries, plugin quotas and relay pump/seat limits. Do not add a plugin buffer. Record Core and relay counters (including refused/retransmitted traffic) and socket loss where observable. |
-| Player helper loopback and gateway relay socket, send/receive | At most 32 complete datagrams / 44,800 payload bytes per direction per peer at each forwarding stage. Drop entries older than 250 ms, oldest on full; count truncation, wrong source, OS refusal and close discards separately. Size kernel buffers explicitly and report OS buffer drops when exposed; unknown is not zero. |
+| Player helper loopback and gateway relay socket, send/receive | At most 32 complete datagrams / 44,800 payload bytes per direction per peer at each forwarding stage. Drop entries older than 250 ms; count rate, full-queue, truncation, wrong source, OS refusal and close discards. Size kernel buffers explicitly and report OS buffer drops when exposed; unknown is not zero. |
 | QUIC data | Same complete-frame queue limit per direction; a too-large Core frame is carried in at most two independently droppable tunnel fragments. Cap each fragment payload at 1,024 bytes; negotiate DATAGRAM support and enough capacity for that payload plus the versioned envelope, without IP fragmentation. Identify fragments by connection epoch and datagram sequence; validate lengths/indices and reject stale, duplicate or inconsistent fragments. Hold at most 16 incomplete frames per peer per direction (250 ms from first fragment); evict the oldest when full, discard a partial frame without forwarding on loss/expiry, and count it. Bound the library's own data buffers and count local congestion/transport drops separately from network loss. |
 | QUIC control, admission and fan-out | One ordered control stream, control messages capped at 4 KiB and bounded pending writes; close on malformed/overlong or stalled control rather than blocking data or other players. Bound handshakes globally and per source before authentication. Reserve and fairly service independent authorized peers; the relay's 15-player ceiling also caps gateway active leases. |
+
+The limiter refills at 256 datagrams/s per peer per direction. The trusted
+fixed-relay direction starts with up to 512 burst credits for simultaneous
+membership traffic. Each authenticated player direction has up to 128 burst
+credits to absorb the corresponding control and ACK traffic. Credits do not
+change the unauthenticated admission limits or either forwarding queue cap.
+The gateway staggers fresh authorized Joins to spread their membership and
+roster bursts. Each admitted player gets its own clock slot without waiting on
+another player's link. Resumes do not wait for this stagger.
+On Linux, each authorized network path gets a bounded UDP send queue apart
+from the shared listener. A full path loses packets without consuming the
+listener's or another path's send buffer. On other platforms the gateway
+paces pose traffic using each connection's congestion window and RTT, and
+lets reliable frames bypass paced pose; the platform socket is still shared.
+The `listening` event reports the effective listener `send_buffer_bytes`.
+Neither mechanism reserves bandwidth on a shared physical link.
 
 The application drops data it still owns at the 250 ms deadline and counts
 those discards in `drop_expired`. It hands Quinn a fragment only when Quinn's
@@ -123,10 +140,9 @@ the delay lab can increase actual on-path drops and contention; a healthy
 local queue is not by itself proof of better network behavior. See the
 [paired lab results](lab/route-b-lab-results.md).
 
-Poses and chat still use the same opaque Core wire tunnel. The diagnosis
-showed that replacing queued poses alone did not restore pose delivery, and
-moving chat to an ordered QUIC stream could lengthen its tail under burst
-loss. There is no second reliability layer in this candidate.
+The link still uses QUIC DATAGRAMs for Core traffic. It does not identify
+application channels or add an ordered chat stream, a second reliability
+layer, or a chat replay/delivery receipt.
 
 The congestion regression holds a real Quinn path closed until the application
 deadline passes, then opens it. Application expiry accounting must be exact,
