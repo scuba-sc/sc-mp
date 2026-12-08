@@ -375,9 +375,9 @@ class Fixture:
         require(port == listening_port, f"{player.label}: private handoff named the wrong local port")
         peer.send(f"join {port} {passphrase}")
 
-    def refuse_player(self, label, invite, peer_port, reason, port=0):
+    def refuse_player(self, label, invite, peer_port, reason, port=0, *, seconds=8):
         with self.player(label, invite, peer_port, port) as player:
-            player.terminal(reason)
+            player.terminal(reason, seconds=seconds)
             require(not any(item["event"] == "ready" for item in player.events), f"{label}: refusal also authorized tunnel")
 
     def port(self, process, event="listening"):
@@ -430,17 +430,16 @@ def relay_profile_negative(lab):
     print("Route B: non-stock loopback relay profile refused before bind", flush=True)
 
 
-def initial_probe_after_blackout(lab, gateway, gateway_port):
+def initial_probe_after_blackout(lab, gateway, gateway_port, blackout, rounds):
     with closing(udp()) as core, Gate(gateway_port) as gate:
         gate.block()
         invite = lab.invite("initial-blackout", gate.port)
         with lab.player("initial blackout", invite, core.getsockname()[1]) as player:
             require(gate.dropped.wait(2), "initial blackout did not intercept a packet")
-            # The old 125 ms estimator sends its last admissible Initial probe
-            # at (0.375 + 0.750 + 1.500) s, before this impairment is lifted.
-            time.sleep(3.10)
+            time.sleep(blackout)
             gate.restore()
             player.event("ready", seconds=2, resumed=False)
+            player.event("join_setup", outcome="ready", dial_rounds=rounds)
             gateway.event("ready", resumed=False)
 
 
@@ -455,7 +454,8 @@ def admission_negatives(lab, gateway_port):
             ("wrong-pin", gateway_port, "server_key_mismatch", {"spki_sha256": "00" * 32}),
             ("silent-gateway", unused, "server_unreachable", {}),
         ]:
-            lab.refuse_player(label, lab.invite(label, port, **changes), source, reason)
+            lab.refuse_player(label, lab.invite(label, port, **changes), source, reason,
+                              seconds=12 if label == "silent-gateway" else 8)
         occupied = lab.invite("occupied", gateway_port)
         lab.refuse_player("occupied", occupied, source, "local_port_in_use", unused)
         version = lab.invite("version", gateway_port)
@@ -696,10 +696,12 @@ def run(relay, core, link, probe):
                                      f"max_players = 2\nport = {relay_port}\nannounce_interval_ms = 1000\n")
         with Child("stock relay", [relay, "--loopback", relay_config], relay=True) as real_relay:
             real_relay.event("relay_ready")
-            setup = lab.gateway_config("initial", endpoint(relay_port), "initial-audit.ndjson")
-            with lab.gateway("initial gateway", setup) as gateway:
-                initial_probe_after_blackout(lab, gateway, lab.port(gateway))
-            lab.secrets_absent((lab.root / "initial-audit.ndjson").read_text(encoding="utf-8"))
+            for label, blackout, rounds in (("initial-probe", 3.10, 1), ("initial-next-round", 4.35, 2)):
+                audit = f"{label}-audit.ndjson"
+                setup = lab.gateway_config(label, endpoint(relay_port), audit)
+                with lab.gateway(label, setup) as gateway:
+                    initial_probe_after_blackout(lab, gateway, lab.port(gateway), blackout, rounds)
+                lab.secrets_absent((lab.root / audit).read_text(encoding="utf-8"))
             config = lab.gateway_config("gateway", endpoint(relay_port), "gateway-audit.ndjson")
             with lab.gateway("gateway", config) as gateway:
                 gateway_port = lab.port(gateway)

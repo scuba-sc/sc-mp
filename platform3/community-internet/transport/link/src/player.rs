@@ -15,7 +15,11 @@ use tokio::{net::UdpSocket, time::{Instant, MissedTickBehavior, interval, sleep_
 
 use crate::{PlayerArgs, failure, local_udp, read_bounded, state, tls};
 
-const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+// Match the stock direct Core Join's ten-second willingness to wait for a host.
+// Core itself still starts its independent Join only after tunnel authorization.
+const FRESH_JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+const FRESH_DIAL_ROUNDS: usize = 3;
+const RESUME_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 const RESUME_WINDOW: Duration = Duration::from_secs(15);
 const STOP_GRACE: Duration = Duration::from_millis(750);
 const CLOSE_LEAVE: u32 = 0;
@@ -132,6 +136,11 @@ enum AttemptError {
     Refused(Failure),
 }
 
+enum DialError {
+    TimedOut,
+    Failed(AttemptError),
+}
+
 impl Remote<'_> {
     fn new(invite: &Invite, addresses: Vec<SocketAddr>) -> Remote<'_> {
         let bind = |address| quinn::Endpoint::client(address).ok();
@@ -142,8 +151,9 @@ impl Remote<'_> {
         Remote { endpoints: [v4, v6], addresses, invite }
     }
 
-    async fn dial(&self, deadline: Instant) -> Result<quinn::Connection, AttemptError> {
-        use AttemptError::{Link, Refused};
+    async fn dial(&self, deadline: Instant) -> Result<quinn::Connection, DialError> {
+        let refused = |reason| DialError::Failed(AttemptError::Refused(reason));
+        let mut timed_out = false;
         for (index, address) in self.addresses.iter().copied().enumerate() {
             let Some(endpoint) = &self.endpoints[usize::from(address.is_ipv6())] else { continue };
             let now = Instant::now();
@@ -156,30 +166,45 @@ impl Remote<'_> {
             let remaining = u32::try_from(self.addresses.len() - index).unwrap_or(u32::MAX);
             let address_deadline = now + time_left / remaining;
             let failed_identity = Arc::new(AtomicBool::new(false));
-            let config = tls::player_config(self.invite.pin, Arc::clone(&failed_identity)).map_err(Refused)?;
+            let config = tls::player_config(self.invite.pin, Arc::clone(&failed_identity)).map_err(refused)?;
             let Ok(connecting) = endpoint.connect_with(config, address, &self.invite.server_name) else { continue };
             match timeout_at(address_deadline, connecting).await {
                 Ok(Ok(conn)) => return Ok(conn),
-                _ if failed_identity.load(Ordering::Acquire) => return Err(Refused(Failure::ServerKeyMismatch)),
+                _ if failed_identity.load(Ordering::Acquire) => return Err(refused(Failure::ServerKeyMismatch)),
+                Err(_) | Ok(Err(quinn::ConnectionError::TimedOut)) => timed_out = true,
                 _ => {}
             }
         }
-        Err(Link)
+        Err(if timed_out { DialError::TimedOut } else { DialError::Failed(AttemptError::Link) })
     }
 
     async fn connect(&self, ticket: Option<[u8; 32]>, deadline: Instant) -> Result<Active, AttemptError> {
         use AttemptError::{Link, Refused};
-        self.invite.check_expiry().map_err(Refused)?;
         let now = Instant::now();
-        let deadline = deadline.min(now + JOIN_TIMEOUT);
-        let dial = self.dial(deadline.min(now + tls::HANDSHAKE_BUDGET)).await;
+        let fresh = ticket.is_none();
+        let deadline = if fresh { deadline } else { deadline.min(now + RESUME_ATTEMPT_TIMEOUT) };
+        let mut dial_rounds = 0;
+        let dial = loop {
+            self.invite.check_expiry().map_err(Refused)?;
+            dial_rounds += 1;
+            let phase_end = deadline.min(Instant::now() + tls::HANDSHAKE_BUDGET);
+            match self.dial(phase_end).await {
+                // An expired pinned handshake has not sent a player token or reserved a
+                // relay seat. Retry just that stage within the original explicit Join.
+                Err(DialError::TimedOut) if fresh && dial_rounds < FRESH_DIAL_ROUNDS
+                    && Instant::now() < deadline => continue,
+                Err(DialError::TimedOut) => break Err(Link),
+                Err(DialError::Failed(error)) => break Err(error),
+                Ok(conn) => break Ok(conn),
+            }
+        };
         let dial_done = Instant::now();
         let conn = match dial {
             Ok(conn) => conn,
             Err(error) => {
-                if ticket.is_none() {
+                if fresh {
                     emit(json!({"event": "join_setup", "outcome": "dial_failed",
-                                "dial_ms": (dial_done - now).as_millis()}));
+                                "dial_rounds": dial_rounds, "dial_ms": (dial_done - now).as_millis()}));
                 }
                 return Err(error);
             }
@@ -189,6 +214,7 @@ impl Remote<'_> {
             return Err(Refused(Failure::VersionMismatch));
         }
         let outcome = timeout_at(deadline, async {
+            self.invite.check_expiry().map_err(Refused)?;
             let (mut send, mut terminal) = conn.open_bi().await.map_err(|_| Link)?;
             let request = Request::player(self.invite.token, ticket);
             write_control(&mut send, &request).await.map_err(control_error)?;
@@ -203,10 +229,10 @@ impl Remote<'_> {
                 Reply::Refused { reason } => Err(Refused(reason)),
             }
         }).await;
-        if ticket.is_none() {
+        if fresh {
             let setup = if matches!(&outcome, Ok(Ok(_))) { "ready" } else { "authorization_failed" };
             emit(json!({"event": "join_setup", "outcome": setup,
-                        "dial_ms": (dial_done - now).as_millis(),
+                        "dial_rounds": dial_rounds, "dial_ms": (dial_done - now).as_millis(),
                         "authorization_ms": dial_done.elapsed().as_millis()}));
         }
         match outcome {
@@ -341,7 +367,7 @@ pub(crate) async fn run(args: PlayerArgs) -> Result<(), Failure> {
 
     let stop = stop_requested();
     tokio::pin!(stop);
-    let deadline = Instant::now() + JOIN_TIMEOUT;
+    let deadline = Instant::now() + FRESH_JOIN_TIMEOUT;
     let addresses = tokio::select! {
         result = timeout_at(deadline, tokio::net::lookup_host(&invite.gateway)) =>
             result.map_err(|_| Failure::ServerUnreachable)?.map_err(|_| Failure::ServerUnreachable)?
@@ -532,7 +558,7 @@ mod dial_tests {
         });
         assert!(matches!(
             remote.dial(Instant::now() + Duration::from_secs(2)).await,
-            Err(AttemptError::Refused(Failure::ServerKeyMismatch))
+            Err(DialError::Failed(AttemptError::Refused(Failure::ServerKeyMismatch)))
         ));
         assert!(tokio::time::timeout(Duration::from_millis(100), right.accept()).await.is_err());
         accepting.abort();
