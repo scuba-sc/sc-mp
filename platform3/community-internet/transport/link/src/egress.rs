@@ -323,22 +323,24 @@ mod tests {
         let _healthy_path = egress.open_peer(egress.route(healthy.local_addr().unwrap(), None), 2).unwrap();
         drop(gone);
         failed_path.socket.send(b"after the helper exited").await.unwrap();
-        // Wait for the kernel's ICMP refusal to reach Tokio, without consuming SO_ERROR.
+        // EPOLLERR alone need not signal Tokio's read readiness. Keep the
+        // pending error and queue normal readable data on the same tuple.
+        let ready = timeout(Duration::from_secs(1), failed_path.socket.ready(Interest::ERROR)).await.unwrap().unwrap();
+        assert!(ready.is_error(), "expected the departed helper's pending ICMP refusal");
+        let returned = UdpSocket::bind(gone_address).await.unwrap();
+        returned.send_to(b"returned peer", egress.address).await.unwrap();
         timeout(Duration::from_secs(1), failed_path.socket.readable()).await.unwrap().unwrap();
-        let mut descriptor = libc::pollfd { fd: failed_path.socket.as_raw_fd(), events: libc::POLLERR, revents: 0 };
-        // One initialized descriptor for this still-live socket.
-        assert_eq!(unsafe { libc::poll(&mut descriptor, 1, 0) }, 1);
-        assert_ne!(descriptor.revents & libc::POLLERR, 0, "expected a pending ICMP refusal");
         let mut bytes = [0; 256];
         let mut meta = [RecvMeta::default(); 1];
         let first = poll_fn(|cx| Poll::Ready(egress.poll_recv(cx, &mut [IoSliceMut::new(&mut bytes)], &mut meta))).await;
         assert!(first.is_pending(), "a departed peer reached the shared driver: {first:?}");
 
-        // Reuse the failed tuple to prove its readiness is not permanently disarmed.
-        let returned = UdpSocket::bind(gone_address).await.unwrap();
+        // The queued datagram must still be readable after consuming the error.
         let fresh = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        for (sender, payload) in [(&healthy, &b"other peer"[..]), (&fresh, &b"listener"[..]), (&returned, &b"returned peer"[..])] {
-            sender.send_to(payload, egress.address).await.unwrap();
+        for (sender, payload) in [(&returned, &b"returned peer"[..]), (&healthy, &b"other peer"[..]), (&fresh, &b"listener"[..])] {
+            if sender.local_addr().unwrap() != gone_address {
+                sender.send_to(payload, egress.address).await.unwrap();
+            }
             let count = timeout(Duration::from_secs(1), poll_fn(|cx| {
                 egress.poll_recv(cx, &mut [IoSliceMut::new(&mut bytes)], &mut meta)
             })).await.unwrap().unwrap();
